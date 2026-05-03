@@ -1,9 +1,13 @@
 # Moonshot-CEX Trading Bot Architecture
 
-**Version:** 3.3  
-**Last Updated:** April 3, 2026  
+**Version:** 8.1 (Lean Hybrid Intelligence)  
+**Last Updated:** May 4, 2026  
 **Exchanges:** Binance Futures (primary), Gate.io, KuCoin  
 **Asset Class:** USDT-M Perpetual Futures + Spot (CEX)
+
+> **Lean Hybrid Intelligence Layer:** Math-first Bayesian core augmented by a multi-agent LLM Swarm.  
+> Deep-dive companion document: **[Lean-Hybrid-Dynamics.md](./Lean-Hybrid-Dynamics.md)**  
+> Original design spec: **[masterplan_uplift.md](./masterplan_uplift.md)**
 
 ---
 
@@ -12,14 +16,15 @@
 1. [System Overview](#system-overview)
 2. [Architecture Diagram](#architecture-diagram)
 3. [Core Agents](#core-agents)
-4. [Trading Strategy](#trading-strategy)
-5. [Exit Strategy](#exit-strategy)
-6. [Risk Management](#risk-management)
-7. [Execution Flow](#execution-flow)
-8. [Data Flow](#data-flow)
-9. [Configuration](#configuration)
-10. [Deployment](#deployment)
-11. [Monitoring & Observability](#monitoring--observability)
+4. [Lean Hybrid Intelligence Layer](#lean-hybrid-intelligence-layer)
+5. [Trading Strategy](#trading-strategy)
+6. [Exit Strategy](#exit-strategy)
+7. [Risk Management](#risk-management)
+8. [Execution Flow](#execution-flow)
+9. [Data Flow](#data-flow)
+10. [Configuration](#configuration)
+11. [Deployment](#deployment)
+12. [Monitoring & Observability](#monitoring--observability)
 
 ---
 
@@ -432,6 +437,69 @@ EMERGENCY_STOP_DRAWDOWN_PCT=15.0
 ```env
 QUANT_MUTATOR_ENABLED=true
 ```
+
+---
+
+## Lean Hybrid Intelligence Layer
+
+The Lean Hybrid layer (introduced in v8.1) sits **on top of** the deterministic core agents. It does not replace any math; it adds an LLM-driven advisory committee that can adjust posterior conviction or hard-veto trades.
+
+### Layer Modules
+
+| Module | Path | Responsibility |
+|---|---|---|
+| `SwarmEngine` | `src/swarm/engine.py` | Async DAG executor running multi-agent committees |
+| `SwarmAdvice` | `src/swarm/advice.py` | Stable schema returned to `BayesianDecisionEngine` |
+| Presets | `src/swarm/presets/*.yaml` | Declarative agent DAGs (`pretrade_committee`, `crypto_funding_desk`, `regime_oracle_v2`, `stat_arb_validator`, `postmortem_review`, `nightly_research_run`) |
+| `AgentLoop` | `src/agent/loop.py` | ReAct loop with token + USD cost caps |
+| Providers | `src/agent/providers.py` | OpenRouter / OpenAI / Anthropic / Ollama / Stub |
+| `SkillLoader` | `src/agent/skills.py` + `src/skills/**/SKILL.md` | Domain rulebooks injected into agent prompts |
+| `PersistentMemory` | `src/agent/persistent_memory.py` | Long-lived agent memory across runs |
+| `SessionSearch` | `src/session/search.py` | SQLite **FTS5** full-text search over session traces |
+| `TraceWriter` | `src/agent/trace.py` | JSONL audit trail for every agent run |
+| Research utils | `src/research/{monte_carlo,walk_forward,bootstrap_ci}.py` | Stress tests used by nightly research swarm |
+| `Chiron` promotion | `src/chiron.py` + `config/chiron_promotions.json` | Persists consistently-good parameter overrides |
+
+### Synthesis Rule (`BayesianDecisionEngine.decide`)
+
+When a `SwarmAdvice` is supplied:
+
+```python
+if advice.verdict == "veto" and SWARM_VETO_HONORED:
+    posterior = 0.0                                 # trade killed
+else:
+    if advice.verdict == "proceed_reduced":
+        posterior *= 0.70                           # half-size
+    posterior += advice.confidence_adjust * SWARM_WEIGHT
+    posterior = max(0.0, min(1.0, posterior))
+```
+
+### Self-Evolving Loops
+
+| Loop | Storage | Sync to local |
+|---|---|---|
+| Bayesian online priors | `bayesian_state.json` | runtime only |
+| QuantMutator threshold tuning | in-memory | runtime only |
+| Chiron promotion | `config/chiron_promotions.json` (tracked) | `./scripts/vm3.sh pull-brain` |
+| Postmortem swarm + persistent memory | `data/sessions.db` (FTS5, untracked) | `./scripts/vm3.sh pull-brain` |
+| Trace writer | `data/agent_runs/*.jsonl` (untracked) | `/api/intelligence/traces` |
+
+`pull-brain` lets the human keep the keys to `main`: nothing the bot learns reaches GitHub unless **you** `git commit && git push` from your laptop.
+
+### Intelligence API & Frontend
+
+REST endpoints exposed by `backend/server.py`:
+
+- `GET /api/intelligence/status` — swarm enabled flag, ready state, weight, presets, skills, last advice
+- `GET /api/intelligence/skills` — loaded `SKILL.md` metadata
+- `GET /api/intelligence/memory` — recent persistent memory entries
+- `GET /api/intelligence/presets` — available preset DAGs
+- `GET /api/intelligence/traces` — recent agent run traces
+- `POST /api/intelligence/run` — manually trigger a preset
+
+Frontend dashboard page at `/intelligence` (Next.js): tabs for Overview, Skills, Memory, Run Preset, and Traces.
+
+> Worked-example scenarios (Bull alignment, Choppy veto, Nightly Quant, Orphan sweep) are documented in **[Lean-Hybrid-Dynamics.md](./Lean-Hybrid-Dynamics.md)**.
 
 ---
 

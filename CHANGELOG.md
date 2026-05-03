@@ -5,6 +5,110 @@ Format: **version → date → category → what changed → why**.
 
 ---
 
+## v8.1 — May 4, 2026 — Lean Hybrid Intelligence Layer (Phases 0-7)
+
+> **Mission:** Bolt a math-first / LLM-second intelligence layer onto the existing Moonshot-CEX bot without disturbing the proven Bayesian + risk machinery. Hard math gates run first; a multi-agent **Swarm** committee then either adjusts the posterior or hard-vetoes trades. The system gets **demonstrably sharper the longer it runs** through persistent memory, parameter promotion, and nightly walk-forward research. Deployed live to **VM3** (AWS Sydney).
+
+### WHAT CHANGED
+
+| Area | Change | Why |
+|---|---|---|
+| `src/swarm/engine.py` | New `SwarmEngine` — async DAG executor that runs multi-agent committees from YAML presets and returns a structured `SwarmAdvice` | Single entrypoint for all multi-agent reasoning, with built-in cost caps and timeouts |
+| `src/swarm/presets/*.yaml` | 6 declarative presets: `pretrade_committee`, `crypto_funding_desk`, `regime_oracle_v2`, `stat_arb_validator`, `postmortem_review`, `nightly_research_run` | Each committee has a clear job and a reproducible DAG (parallel analysts → sequential synthesizer) |
+| `src/swarm/advice.py` | `SwarmAdvice` dataclass (`verdict`, `conviction`, `confidence_adjust`, `thesis_short`, `run_id`) | Stable interface between swarm and Bayesian engine |
+| `src/bayesian_engine.py` | `decide()` now accepts `swarm_advice` + `swarm_weight`. `verdict="veto"` forces posterior to 0; `proceed_reduced` multiplies posterior by 0.70; otherwise posterior is bumped by `confidence_adjust * weight` (clamped 0..1) | Math stays the source of truth; the swarm is an additive overlay, never a replacement |
+| `src/agent/loop.py` | New ReAct-style `AgentLoop` with hard token + USD cost caps and tool-call iteration limits | Prevents runaway LLM spend; every run is bounded |
+| `src/agent/providers.py` | Pluggable `ChatLLM` providers: OpenRouter, OpenAI, Anthropic, Ollama, Stub | Run live, cheap, local, or fully offline (CI) without code changes |
+| `src/agent/context.py` | Token-budget context builder | Keeps prompts under model limits and avoids "lost in the middle" |
+| `src/agent/memory.py` + `persistent_memory.py` | Workspace memory (per-run) and persistent memory (across runs) | Agents remember lessons learned even after restarts |
+| `src/agent/skills.py` + `src/skills/**/SKILL.md` | Skill loader + 9 domain rulebooks (perp-funding-basis, liquidation-heatmap, smc, onchain-analysis, stablecoin-flow, regime-stress, correlation-stress, multi-factor, backtest-diagnose) | Agents inherit explicit, version-controlled trading rules |
+| `src/agent/tools.py` + `src/tools/*.py` | Tool registry + concrete tools: `load_skill_tool`, `remember_tool`, `session_search_tool`, `moonshot_data_tool` | LLM agents can fetch skills, remember, search history, or query bot state |
+| `src/agent/trace.py` | JSONL trace writer for every agent run | Complete audit trail for replay and debugging |
+| `src/session/search.py` | `SessionSearch` class wrapping SQLite **FTS5** for full-text search across all session messages | Persistent cross-session memory the swarm can query before voting |
+| `src/research/monte_carlo.py` | `MonteCarloResult` + `run_monte_carlo()` simulating equity-curve paths with percentile bands | Stress-tests strategy robustness; used by nightly research swarm |
+| `src/research/walk_forward.py` | `WalkForwardWindow` + `WalkForwardResult` + `run_walk_forward()` | Catches overfitted parameters before they hit live capital |
+| `src/research/bootstrap_ci.py` | Bootstrap CIs for win-rate, expectancy, profit factor | Reports honest confidence intervals on small trade samples |
+| `src/chiron.py` | Promotion layer: consistently-good parameter overrides are written to tracked `config/chiron_promotions.json`; optional auto-commit/push via `CHIRON_GIT_AUTO_*` flags | Bot can evolve its own parameters with full version-control |
+| `src/config.py` + `.env.example` | New flags: `AGENT_PROVIDER`, `AGENT_MODEL`, `AGENT_TOKEN_BUDGET`, `AGENT_MAX_RUN_USD`, `AGENT_DAILY_USD_CAP`, `SWARM_ENABLED`, `SWARM_PRESET_PATH`, `SWARM_WEIGHT`, `SWARM_VETO_HONORED`, `SWARM_MIN_SCORE`, `SWARM_MAX_RUN_USD`, `SWARM_TIMEOUT_SECONDS`, `MEMORY_DIR`, `SESSIONS_DB_PATH`, `CHIRON_SKILL_WRITER` | Every Lean Hybrid behavior is gated and tunable from `.env` |
+| `backend/server.py` | Initialise `SkillLoader`, `PersistentMemory`, `ToolRegistry`, `SwarmEngine`, `PresetLoader` on startup. New endpoints: `GET /api/intelligence/{status,skills,memory,presets,traces}` and `POST /api/intelligence/run` | Single source of truth for the whole intelligence layer + frontend / ops API |
+| `frontend/src/app/intelligence/page.tsx` | New `/intelligence` page with tabs: Overview, Skills, Memory, Run Preset, Traces; full ARIA labelling | Operator can inspect and trigger swarm runs without shelling into the VM |
+| `frontend/src/components/MobileNav.tsx` | Added "Intel" link with `Brain` icon | Mobile parity for the new page |
+| `tests/test_uplift.py` | End-to-end coverage: config flags, providers, skill loader, swarm advice schema, Bayesian veto/adjust integration, FTS5 session search, monte carlo + walk-forward | Locks in Lean Hybrid behaviour and prevents silent regressions |
+| `scripts/vm3.sh` | New AWS Sydney remote-control script (adapted from `vm2.sh`): `status`, `start/stop/restart`, `logs/errors`, `deploy`, `sync-env`, **`pull-brain`**, `tunnel/tunnel-restart`, `swarm-status`, `swarm-run`, `migrate-db`, `setup-services`, `setup-nginx`, `ssh` | One script controls the live VM; `pull-brain` `scp`s `config/chiron_promotions.json` + `data/sessions.db` back to the local repo for human-in-the-loop review |
+| `requirements.txt` | Relaxed pins on `numpy`, `pandas`, `scipy`, `aiohttp`, bumped `pydantic>=2.9.0` / `pydantic-settings>=2.5.0` | Required for clean install on Ubuntu 26.04 / Python 3.14 (no source compiles for hours) |
+| `docs/Lean-Hybrid-Dynamics.md` | New deep-dive doc with architecture explanation + 4 worked scenarios (Bull alignment, Choppy veto, Nightly Quant, Orphan sweep) | Explains "math first / LLM second" + dynamic gear shifting in plain English |
+| `docs/masterplan_uplift.md` | Original phases 0-7 design spec | Reference for future phases |
+
+### NEW PIPELINE
+
+```
+Watcher → Regime Engine → Bayesian Engine ──► SwarmEngine (DAG)
+                                │                     │
+                          posterior            SwarmAdvice
+                                │                     │
+                                └──── synthesis ──────┘
+                                            │
+                                     Final Action
+```
+
+- **Veto path:** if `swarm_advice.verdict == "veto"` and `SWARM_VETO_HONORED=true` → posterior forced to `0.0`, trade skipped.
+- **Adjust path:** otherwise posterior is shifted by `confidence_adjust * SWARM_WEIGHT` (default weight 0.5).
+- **Reduce path:** `verdict == "proceed_reduced"` multiplies posterior by 0.70 (then still bumped by adjust).
+
+### SELF-EVOLVING WORKFLOW
+
+| Loop | Output | Storage | Sync method |
+|---|---|---|---|
+| Bayesian online priors | `bayesian_state.json` | local file | n/a — runtime only |
+| QuantMutator threshold tuning | runtime override | in-memory | n/a — runtime only |
+| Chiron promotion layer | `config/chiron_promotions.json` | tracked git artifact | `./scripts/vm3.sh pull-brain` |
+| Postmortem swarm + persistent memory | `data/sessions.db` (FTS5) | git-ignored | `./scripts/vm3.sh pull-brain` |
+| Trace writer | `data/agent_runs/*.jsonl` | git-ignored | inspect via `/api/intelligence/traces` |
+
+The `pull-brain` command lets the human keep the keys to `main`: nothing the bot learns reaches the GitHub repo unless **you** `git commit && git push` from your laptop after reviewing the diffs.
+
+### DEPLOYMENT (VM3 — AWS Sydney)
+
+- Initial setup hit two Python 3.14 blockers (`pyo3 0.22` rejects 3.14; PyPI has no `numpy`/`pandas`/`scipy` wheels). Fixed by:
+  1. Installing `python3-numpy / python3-pandas / python3-scipy` from APT and creating the venv with `--system-site-packages`.
+  2. Filtering those names + `aiohttp` out of `requirements.txt` before `pip install`.
+  3. Bumping `pydantic` to `>=2.9.0` (which ships pre-compiled wheels for cp314).
+- `setup-services` and `setup-nginx` now use `sudo bash -s` over SSH (was getting `Access denied` on systemd writes).
+- Nginx now listens on **80** *and* **8888** so both `http://54.79.157.134/` and `:8888` serve the dashboard.
+- Cloudflare quick-tunnel runs as `moonshot-tunnel.service`. URL rotates on restart — query with `./scripts/vm3.sh tunnel`.
+- Live verification: `swarm-status` → `SwarmEngine ready: True, 6 presets, 9 skills`. `swarm-run pretrade_committee` → real OpenRouter call returned `proceed_reduced` with `+0.12` adjust in 42s for $0.0107.
+
+### CONFIG FLAGS (NEW)
+
+```env
+# Lean Hybrid intelligence
+AGENT_PROVIDER=openrouter
+AGENT_MODEL=anthropic/claude-haiku-4.5      # or any OpenRouter slug, "ollama:..." for local
+AGENT_TOKEN_BUDGET=40000
+AGENT_MAX_RUN_USD=0.50
+AGENT_DAILY_USD_CAP=20.0
+
+SWARM_ENABLED=true
+SWARM_WEIGHT=0.5                             # how much swarm advice can shift Bayesian posterior
+SWARM_VETO_HONORED=true                      # veto kills trade outright
+SWARM_MIN_SCORE=60.0                         # minimum TA score before swarm is even invoked
+SWARM_MAX_RUN_USD=0.50
+SWARM_TIMEOUT_SECONDS=60
+SWARM_PRESET_PATH=src/swarm/presets
+
+MEMORY_DIR=data/memory
+SESSIONS_DB_PATH=data/sessions.db
+CHIRON_SKILL_WRITER=false                    # let Chiron synthesize new SKILL.md (off by default)
+```
+
+### PENDING / FOLLOW-UP
+
+- Wire automatic `pretrade_committee` invocation inside the cycle loop (currently exposed via `/api/intelligence/run` and ready on demand). Math gating works; opt-in cycle integration pending.
+- Add an SSH deploy key to VM3 + flip `CHIRON_GIT_AUTO_PUSH=true` if you want Chiron to push promotions directly to GitHub (currently off — `pull-brain` is the safer default).
+- Phase 8+ ideas (not in scope here): live skill author by Chiron, multi-VM swarm shards, on-chain data tools.
+
+---
+
 ## v7.8.1 — April 20, 2026 — Post-Deploy Retrospective Hotfix
 
 > **Mission:** First 24h of v7.8 live data showed the EMA trend-follow restoration was a net loser in choppy and bear tapes (0/4 wins, -$323.83), and a stale-bytecode deploy drift silently disabled the BTC crash sweep for hours. This release ring-fences the EMA strategy, adds per-setup validation sizing and circuit breakers, and hardens deploy hygiene so the same regressions cannot recur.

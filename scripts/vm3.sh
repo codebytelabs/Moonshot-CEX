@@ -14,6 +14,7 @@
 #    ssh             Open interactive SSH session
 #    health          Quick health check (API + equity + intelligence)
 #    sync-env        Copy local .env to VM3 and restart bot
+#    pull-brain      Pull learned parameters and swarm memory from VM3 to local
 #    tunnel          Show current Cloudflare tunnel HTTPS URL
 #    tunnel-restart  Restart tunnel (URL will change)
 #    swarm-status    Show swarm intelligence layer status
@@ -23,9 +24,9 @@
 
 set -euo pipefail
 
-VM_IP="54.79.157.134"
+VM_IP="ec2-54-79-157-134.ap-southeast-2.compute.amazonaws.com"
 VM_USER="ubuntu"
-SSH_KEY="$HOME/.ssh/google_compute_engine"
+SSH_KEY="$HOME/codebyte7awsRSApem.pem"
 BOT_DIR="/home/ubuntu/moonshot-cex"
 SERVICE_BOT="moonshot-bot.service"
 SERVICE_FRONT="moonshot-frontend.service"
@@ -101,9 +102,9 @@ REMOTE_EOF
 cmd_start() {
   bold "Starting Moonshot-CEX on VM3..."
   remote "
-    systemctl start $SERVICE_BOT
-    systemctl start $SERVICE_FRONT
-    systemctl start nginx
+    sudo systemctl start $SERVICE_BOT
+    sudo systemctl start $SERVICE_FRONT
+    sudo systemctl start nginx
     sleep 3
     printf 'Bot:      '; systemctl is-active $SERVICE_BOT
     printf 'Frontend: '; systemctl is-active $SERVICE_FRONT
@@ -115,8 +116,8 @@ cmd_start() {
 cmd_stop() {
   bold "Stopping Moonshot-CEX on VM3..."
   remote "
-    systemctl stop $SERVICE_BOT
-    systemctl stop $SERVICE_FRONT
+    sudo systemctl stop $SERVICE_BOT
+    sudo systemctl stop $SERVICE_FRONT
     printf 'Bot:      '; systemctl is-active $SERVICE_BOT || true
     printf 'Frontend: '; systemctl is-active $SERVICE_FRONT || true
   "
@@ -126,9 +127,9 @@ cmd_stop() {
 cmd_restart() {
   bold "Restarting Moonshot-CEX on VM3..."
   remote "
-    systemctl restart $SERVICE_BOT
-    systemctl restart $SERVICE_FRONT
-    systemctl restart nginx
+    sudo systemctl restart $SERVICE_BOT
+    sudo systemctl restart $SERVICE_FRONT
+    sudo systemctl restart nginx
     sleep 5
     printf 'Bot:      '; systemctl is-active $SERVICE_BOT
     printf 'Frontend: '; systemctl is-active $SERVICE_FRONT
@@ -164,10 +165,10 @@ cmd_deploy() {
 
   cyan "5/5  Restart services..."
   remote "
-    systemctl daemon-reload
-    systemctl restart $SERVICE_BOT
-    systemctl restart $SERVICE_FRONT
-    systemctl restart nginx
+    sudo systemctl daemon-reload
+    sudo systemctl restart $SERVICE_BOT
+    sudo systemctl restart $SERVICE_FRONT
+    sudo systemctl restart nginx
     sleep 6
     printf 'Bot:      '; systemctl is-active $SERVICE_BOT
     printf 'Frontend: '; systemctl is-active $SERVICE_FRONT
@@ -212,7 +213,7 @@ cmd_sync_env() {
   remote "chown ubuntu:ubuntu $BOT_DIR/.env && chmod 600 $BOT_DIR/.env"
   green "✅ .env synced"
   cyan "Restarting bot with new config..."
-  remote "systemctl restart $SERVICE_BOT && sleep 5 && printf 'Bot: '; systemctl is-active $SERVICE_BOT"
+  remote "sudo systemctl restart $SERVICE_BOT && sleep 5 && printf 'Bot: '; systemctl is-active $SERVICE_BOT"
   green "✅ Bot restarted with updated .env"
 }
 
@@ -235,7 +236,7 @@ cmd_tunnel_restart() {
   bold "Restarting Cloudflare Tunnel (URL will change)..."
   remote "
     rm -f $BOT_DIR/logs/tunnel.log
-    systemctl restart moonshot-tunnel.service 2>/dev/null || true
+    sudo systemctl restart moonshot-tunnel.service 2>/dev/null || true
     sleep 6
   "
   cmd_tunnel
@@ -305,7 +306,7 @@ cmd_migrate_db() {
 
 cmd_setup_services() {
   bold "Writing systemd service files on VM3..."
-  $SSH_CMD 'bash -s' <<REMOTE_EOF
+  $SSH_CMD 'sudo bash -s' <<REMOTE_EOF
 # moonshot-bot.service
 cat > /etc/systemd/system/moonshot-bot.service << 'EOF'
 [Unit]
@@ -348,7 +349,7 @@ StandardError=append:${BOT_DIR}/logs/frontend_error.log
 WantedBy=multi-user.target
 EOF
 
-systemctl daemon-reload
+sudo systemctl daemon-reload
 echo "Service files written. Run './scripts/vm3.sh start' to launch."
 REMOTE_EOF
   green "✅ Systemd services configured on VM3"
@@ -356,7 +357,7 @@ REMOTE_EOF
 
 cmd_setup_nginx() {
   bold "Configuring nginx on VM3..."
-  $SSH_CMD 'bash -s' <<REMOTE_EOF
+  $SSH_CMD 'sudo bash -s' <<REMOTE_EOF
 cat > /etc/nginx/sites-available/moonshot << 'EOF'
 server {
     listen ${NGINX_PORT};
@@ -392,10 +393,21 @@ EOF
 
 ln -sf /etc/nginx/sites-available/moonshot /etc/nginx/sites-enabled/moonshot
 rm -f /etc/nginx/sites-enabled/default
-nginx -t && systemctl restart nginx
+nginx -t && sudo systemctl restart nginx
 echo "Nginx configured and restarted."
 REMOTE_EOF
   green "✅ Nginx configured on VM3"
+}
+
+cmd_pull_brain() {
+  bold "Pulling Chiron parameter promotions from VM3..."
+  mkdir -p config data
+  scp -i "$SSH_KEY" -o StrictHostKeyChecking=no "$VM_USER@$VM_IP:$BOT_DIR/config/chiron_promotions.json" ./config/ 2>/dev/null || echo "No chiron_promotions.json found yet."
+  
+  bold "Pulling Swarm cognitive memory (sessions.db) from VM3..."
+  scp -i "$SSH_KEY" -o StrictHostKeyChecking=no "$VM_USER@$VM_IP:$BOT_DIR/data/sessions.db" ./data/ 2>/dev/null || echo "No sessions.db found yet."
+  
+  green "✅ Brain sync complete! You can now review changes locally."
 }
 
 # ── Main ─────────────────────────────────────────────────────
@@ -410,8 +422,9 @@ case "${1:-}" in
   deploy)          cmd_deploy ;;
   ssh)             cmd_ssh ;;
   health)          cmd_health ;;
-  sync-env)        cmd_sync_env ;;
-  tunnel)          cmd_tunnel ;;
+  "sync-env")      cmd_sync_env ;;
+  "pull-brain")    cmd_pull_brain ;;
+  "tunnel")        cmd_tunnel ;;
   tunnel-restart)  cmd_tunnel_restart ;;
   swarm-status)    cmd_swarm_status ;;
   swarm-run)       cmd_swarm_run "$@" ;;

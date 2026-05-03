@@ -1,10 +1,10 @@
 # Moonshot-CEX
 
-> **Fully autonomous multi-agent crypto trading system for centralized exchanges.**  
-> Runs 24/7 on Binance Futures, Gate.io, and KuCoin — paper, demo, or live.
+> **Self-evolving multi-agent crypto trading system with Lean Hybrid intelligence — math-first, LLM-augmented, 24/7 autonomous.**  
+> Runs on Binance Futures, Gate.io, and KuCoin (paper / demo / live). Currently deployed on **VM3** (Sydney AWS).
 
 ![Python](https://img.shields.io/badge/Python-3.11+-blue?logo=python)
-![FastAPI](https://img.shields.io/badge/FastAPI-0.111+-green?logo=fastapi)
+![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-green?logo=fastapi)
 ![Next.js](https://img.shields.io/badge/Next.js-15-black?logo=nextdotjs)
 ![MongoDB](https://img.shields.io/badge/MongoDB-6+-green?logo=mongodb)
 ![Redis](https://img.shields.io/badge/Redis-7+-red?logo=redis)
@@ -15,17 +15,20 @@
 ## Table of Contents
 
 1. [What It Does](#what-it-does)
-2. [Architecture](#architecture)
-3. [Key Systems](#key-systems)
-4. [Quick Start](#quick-start)
-5. [Configuration](#configuration)
-6. [Trading Modes](#trading-modes)
-7. [API Reference](#api-reference)
-8. [Project Structure](#project-structure)
-9. [Observability](#observability)
-10. [Tests](#tests)
-11. [Safety](#safety)
-12. [Changelog](#changelog)
+2. [Lean Hybrid Intelligence](#lean-hybrid-intelligence)
+3. [Architecture](#architecture)
+4. [Key Systems](#key-systems)
+5. [Quick Start](#quick-start)
+6. [Configuration](#configuration)
+7. [Trading Modes](#trading-modes)
+8. [API Reference](#api-reference)
+9. [Project Structure](#project-structure)
+10. [Observability](#observability)
+11. [Tests](#tests)
+12. [Safety](#safety)
+13. [Self-Evolving Workflow](#self-evolving-workflow)
+14. [Deployment & Remote Control](#deployment--remote-control)
+15. [Changelog](#changelog)
 
 ---
 
@@ -36,11 +39,13 @@ Moonshot-CEX is a **production-grade autonomous trading swarm** that:
 - Scans **548+ USDT perpetual futures pairs** every 30 seconds for emerging momentum
 - Runs deep multi-timeframe TA (5m / 15m / 1h / 4h) on top candidates
 - Filters entries through a **calibrated Bayesian probabilistic decision engine** with online prior updates
+- Adds a **multi-agent LLM committee (Swarm)** that can veto trades or adjust conviction in real time
 - Computes **dynamic leverage (3x–10x)** per trade based on signal confidence, regime, volume, win streak, and funding rate
-- Sizes positions using **regime-dynamic, conviction-aware Half-Kelly** — 15% of wallet per position in sideways, 18% in bull, 10% in bear, 8% in choppy
-- Manages the full position lifecycle: **trailing stops, tiered partial exits (1.5R / 3R), pyramid adds, and time-based exits**
+- Sizes positions using **regime-dynamic, conviction-aware Half-Kelly** — 18% bull, 15% sideways, 10% bear, 8% choppy
+- Manages full position lifecycle: **trailing stops, tiered partial exits (1.5R / 3R), pyramid adds, time-based exits**
 - Detects market regime in real-time (bull / sideways / bear / choppy) and adapts **all parameters**: sizing, leverage, max positions, stop distances, exit timing
-- **Self-tunes** — Bayesian priors update after every closed trade; QuantMutator adjusts entry thresholds based on rolling performance
+- **Self-tunes** — Bayesian priors update after every closed trade; QuantMutator tunes thresholds; Chiron promotes optimal parameters into a tracked artifact (`config/chiron_promotions.json`)
+- **Self-learns** — Persistent FTS5 memory + skill library so the swarm gets sharper the longer it runs
 
 ### Supported Exchanges & Modes
 
@@ -49,6 +54,60 @@ Moonshot-CEX is a **production-grade autonomous trading swarm** that:
 | **Binance** | ✅ | ✅ (primary) | ✅ |
 | **Gate.io** | ✅ | ✅ | ✅ |
 | **KuCoin** | ✅ | — | ✅ |
+
+---
+
+## Lean Hybrid Intelligence
+
+> Full deep-dive: **[→ docs/Lean-Hybrid-Dynamics.md](./docs/Lean-Hybrid-Dynamics.md)**  
+> Original masterplan: **[→ docs/masterplan_uplift.md](./docs/masterplan_uplift.md)**
+
+Moonshot-CEX uses a **"Math First, LLM Second"** philosophy. Hard-math gates run first; LLM agents only get to vote on setups that already pass numerical filters. The Bayesian engine is the absolute authority — the Swarm can either **adjust posterior conviction** or issue a hard **veto**.
+
+### The Pipeline
+
+```
+Watcher → Regime Engine → Bayesian Engine → SwarmEngine (DAG of agents)
+                                 ↓                       ↓
+                            posterior          SwarmAdvice (verdict, conviction, adjust)
+                                 ↓                       ↓
+                                 └──────── synthesis ──────────┘
+                                              ↓
+                                       Final Action
+```
+
+### Components
+
+| Component | Path | Purpose |
+|---|---|---|
+| **SwarmEngine** | `src/swarm/engine.py` | Async DAG executor for multi-agent committees |
+| **AgentLoop** | `src/agent/loop.py` | ReAct-style tool-calling LLM loop with cost caps |
+| **Providers** | `src/agent/providers.py` | OpenRouter / OpenAI / Anthropic / Ollama / Stub backends |
+| **Skills** | `src/skills/**/SKILL.md` | Domain-specific markdown rulebooks injected into agent prompts |
+| **Persistent Memory** | `src/agent/persistent_memory.py` | Long-lived agent memory across runs |
+| **Session Search** | `src/session/search.py` | SQLite **FTS5** full-text search across all session traces |
+| **Trace Writer** | `src/agent/trace.py` | JSONL records of every agent run for audit + replay |
+| **Presets** | `src/swarm/presets/*.yaml` | Declarative DAGs (e.g. `pretrade_committee`, `crypto_funding_desk`) |
+| **Chiron Promotion** | `src/chiron.py` + `config/chiron_promotions.json` | Promotes consistently-good parameter overrides to tracked artifacts |
+| **Research utils** | `src/research/{monte_carlo,walk_forward,bootstrap_ci}.py` | Stress-testing math used by nightly research swarm |
+
+### Built-In Swarm Presets
+
+| Preset | Trigger | Job |
+|---|---|---|
+| `pretrade_committee` | Bayesian posterior ≥ threshold | Bull/Bear/Risk Officer debate → verdict + adjust |
+| `crypto_funding_desk` | High-funding setups | Funding/Liquidation/Flow analysis |
+| `regime_oracle_v2` | Regime switch suspected | BTC + ETH analysts → macro regime label |
+| `stat_arb_validator` | Stat-arb candidate | Cointegration + regime audit |
+| `postmortem_review` | After every closed trade | Logs lessons into persistent memory |
+| `nightly_research_run` | 02:00 UTC | Walk-forward + Monte Carlo + funding/liq scan |
+
+### Dynamic Gear Shifting
+
+The bot adapts on **two levels** simultaneously:
+
+* **Systemic (math):** `RegimeEngine` outputs Bull/Sideways/Bear/Choppy → `RiskManager` and `PositionManager` apply `REGIME_SCALE` multipliers to stop distance, trailing distance, time-to-exit, and sizing.
+* **Cognitive (LLM):** Agents receive the current regime in their prompt context. Their `SKILL.md` files instruct them to be skeptical of momentum in `Choppy`, generous with breakouts in `Bull`, etc. — producing context-aware verdicts that match the math gear.
 
 ---
 
@@ -333,6 +392,19 @@ OPENROUTER_MODEL=google/gemini-2.5-flash-lite-preview-09-2025
 |---|---|---|
 | `WebSocket` | `/ws` | Live swarm state push every cycle |
 
+### Intelligence Layer (Lean Hybrid)
+
+| Method | Endpoint | Description |
+|---|---|---|
+| `GET` | `/api/intelligence/status` | Swarm enabled flag, ready state, weight, presets, skills, last advice |
+| `GET` | `/api/intelligence/skills` | List of all loaded skills (`SKILL.md` metadata) |
+| `GET` | `/api/intelligence/memory` | Recent persistent memory entries |
+| `GET` | `/api/intelligence/presets` | Available swarm preset DAGs |
+| `GET` | `/api/intelligence/traces` | List of recent agent run traces (JSONL) |
+| `POST` | `/api/intelligence/run` | Manually trigger a preset (`{"preset": "pretrade_committee", "context": {…}}`) |
+
+**Frontend page:** `http://<host>/intelligence` — live status, skills browser, memory viewer, preset runner, trace inspector.
+
 Interactive docs: **http://localhost:8000/docs**
 
 ---
@@ -347,37 +419,59 @@ Moonshot-CEX/
 │   ├── watcher.py              # Market scanner (548+ pairs)
 │   ├── analyzer.py             # Multi-TF technical analysis + momentum fast-track
 │   ├── context_agent.py        # LLM sentiment enrichment (OpenRouter)
-│   ├── bayesian_engine.py      # Bayesian decision engine with online prior updates
+│   ├── bayesian_engine.py      # Bayesian decision engine + SwarmAdvice integration
 │   ├── leverage_engine.py      # Dynamic leverage computation (3x-10x)
 │   ├── execution_core.py       # Order placement — market entries, limit-first exits
 │   ├── position_manager.py     # Position lifecycle — trailing, tiers, pyramid, time
 │   ├── risk_manager.py         # Kelly sizing + regime-dynamic caps + circuit breakers
 │   ├── quant_mutator.py        # Adaptive threshold self-tuning
 │   ├── bigbrother.py           # Regime detection + capital deployment supervisor
+│   ├── chiron.py               # Coach + parameter-promotion layer
 │   ├── strategy_manager.py     # Strategy routing and management
 │   ├── performance_tracker.py  # Rolling performance metrics
 │   ├── alerts.py               # Discord / Telegram notifications
 │   ├── metrics.py              # Prometheus metric definitions
 │   ├── redis_client.py         # Redis cache wrapper
-│   └── logger.py               # Loguru structured logging
+│   ├── logger.py               # Loguru structured logging
+│   │
+│   ├── agent/                  # 🔵 Lean Hybrid: agent runtime
+│   │   ├── loop.py             #   ReAct LLM loop with cost caps
+│   │   ├── providers.py        #   OpenRouter / OpenAI / Anthropic / Ollama / Stub
+│   │   ├── context.py          #   Token-budget context builder
+│   │   ├── memory.py           #   In-memory workspace memory
+│   │   ├── persistent_memory.py#   Long-lived memory store
+│   │   ├── skills.py           #   SKILL.md loader / injector
+│   │   ├── tools.py            #   Tool registry for ReAct
+│   │   └── trace.py            #   JSONL trace writer
+│   ├── swarm/                  # 🔵 Lean Hybrid: multi-agent DAG
+│   │   ├── engine.py           #   Async DAG executor → SwarmAdvice
+│   │   ├── advice.py           #   SwarmAdvice dataclass
+│   │   ├── preset_loader.py    #   YAML preset loader
+│   │   └── presets/*.yaml      #   pretrade_committee, crypto_funding_desk, …
+│   ├── skills/                 # 🔵 Domain-specific markdown rulebooks
+│   │   ├── crypto/{perp-funding-basis,liquidation-heatmap,…}
+│   │   ├── risk/{regime-stress,correlation-stress}
+│   │   └── strategy/{multi-factor,backtest-diagnose}
+│   ├── tools/                  # 🔵 LLM-callable tools (load_skill, remember, search)
+│   ├── session/                # 🔵 SQLite FTS5 session search
+│   └── research/               # 🔵 Monte Carlo / Walk-Forward / Bootstrap CI
 ├── backend/
-│   └── server.py               # FastAPI orchestrator — 12-step cycle + 20+ endpoints
+│   └── server.py               # FastAPI orchestrator — cycle loop + 30+ endpoints
 ├── frontend/                   # Next.js 15 dashboard (port 3001)
 │   └── src/
-│       ├── app/                # Pages: dashboard, positions, agents, settings, chat
-│       └── components/         # NavChart, PositionsPanel, RegimePanel, TradeLog, etc.
+│       ├── app/                # Pages: dashboard, positions, agents, settings, chat, intelligence
+│       └── components/         # NavChart, PositionsPanel, RegimePanel, MobileNav, …
 ├── tinyclaw/                   # TinyOffice AI chat interface (port 3000)
-├── scripts/                    # Utility scripts (backtest, dust cleaner, close positions)
-├── tests/                      # Pytest test suite (unit + integration + futures e2e)
+├── scripts/                    # Utility scripts + remote-control: vm2.sh, vm3.sh
+├── tests/                      # Pytest suite (incl. test_uplift.py for Lean Hybrid)
+├── config/                     # Tracked artifacts incl. chiron_promotions.json
+├── docs/                       # ARCHITECTURE, masterplan_uplift, Lean-Hybrid-Dynamics, …
 ├── docker-compose.yml
 ├── requirements.txt
 ├── .env.example
 ├── start_all.sh / stop_all.sh / restart_all.sh
 ├── README.md
-├── ARCHITECTURE.md             # Detailed system architecture
-├── PRODUCT.md                  # Product specification
-├── TECHNICAL.md                # Technical deep-dive
-└── CHANGELOG.md                # Full version history
+└── CHANGELOG.md
 ```
 
 ---
@@ -444,11 +538,86 @@ pytest tests/test_futures_e2e.py tests/test_futures_integration.py -v
 
 ---
 
+## Self-Evolving Workflow
+
+Moonshot-CEX gets sharper the longer it runs. Two parallel learning loops produce artifacts you can sync back to your local repo for review before promoting them to `main`.
+
+### 1. Parameter Evolution (hard math)
+- `BayesianDecisionEngine` updates online priors after every closed trade.
+- `QuantMutator` adapts entry thresholds based on rolling win-rate / PnL.
+- `Chiron` (nightly coach) proposes parameter overrides; consistently-good ones are **promoted** to `config/chiron_promotions.json` (a tracked file).
+- Optional auto-commit/push to GitHub via `CHIRON_GIT_AUTO_COMMIT` / `CHIRON_GIT_AUTO_PUSH` (off by default \u2014 requires deploy key on the VM).
+
+### 2. Cognitive Memory (soft logic)
+- After every trade, `postmortem_review` swarm distills lessons.
+- Lessons go into `data/sessions.db` (SQLite **FTS5**, not git-tracked).
+- Future swarm runs query that memory before voting (e.g. "We got chopped on SUI yesterday \u2192 vote `proceed_reduced`").
+
+### 3. Human-in-the-loop sync
+Pull the bot's brain to your laptop any time:
+```bash
+./scripts/vm3.sh pull-brain
+```
+This `scp`s:
+- `config/chiron_promotions.json` \u2192 local `config/`
+- `data/sessions.db` \u2192 local `data/`
+
+You then `git diff`, sanity-check, and decide whether to `git commit && git push` from your laptop. The VM never writes to your `main` branch unless you explicitly enable it.
+
+---
+
+## Deployment & Remote Control
+
+Moonshot-CEX ships with two remote-control scripts:
+
+| Script | Target |
+|---|---|
+| `scripts/vm2.sh` | UpCloud VM2 (legacy) |
+| `scripts/vm3.sh` | AWS VM3 Sydney (current primary) |
+
+### VM3 commands
+
+```bash
+./scripts/vm3.sh status          # Service status + equity + positions
+./scripts/vm3.sh start | stop | restart
+./scripts/vm3.sh logs            # Tail live bot logs
+./scripts/vm3.sh errors          # Last 50 error lines
+./scripts/vm3.sh deploy          # git pull + rebuild frontend + restart
+./scripts/vm3.sh sync-env        # Push local .env \u2192 VM3 + restart
+./scripts/vm3.sh pull-brain      # Pull learned parameters + memory \u2192 local
+./scripts/vm3.sh tunnel          # Show current Cloudflare tunnel URL
+./scripts/vm3.sh swarm-status    # Intelligence layer status
+./scripts/vm3.sh swarm-run NAME  # Trigger a preset run
+./scripts/vm3.sh setup-services  # (one-time) write systemd units
+./scripts/vm3.sh setup-nginx     # (one-time) configure reverse proxy
+./scripts/vm3.sh ssh             # Interactive SSH session
+```
+
+VM3 services (systemd, auto-restart on reboot):
+- `moonshot-bot.service` \u2014 FastAPI backend on `:8080`
+- `moonshot-frontend.service` \u2014 Next.js on `:3001`
+- `moonshot-tunnel.service` \u2014 Cloudflare quick-tunnel
+- `nginx` \u2014 reverse proxy on `:80` and `:8888`
+
+---
+
 ## Changelog
 
 > Full version history: **[→ CHANGELOG.md](./CHANGELOG.md)**
 
-### v3.3 — April 2026 (Current) — Dynamic Leverage & Regime-Dynamic Sizing
+### v8.1 — May 2026 (Current) — Lean Hybrid Intelligence
+
+- **SwarmEngine** (`src/swarm/engine.py`) async DAG executor with 6 built-in presets (`pretrade_committee`, `crypto_funding_desk`, `regime_oracle_v2`, `stat_arb_validator`, `postmortem_review`, `nightly_research_run`)
+- **Bayesian + Swarm integration** (`src/bayesian_engine.py`): SwarmAdvice can adjust posterior or hard-veto trades
+- **Skills system** (`src/skills/**/SKILL.md`): 9 domain skill files injected into agent prompts
+- **Persistent memory + FTS5 session search** (`src/agent/persistent_memory.py`, `src/session/search.py`)
+- **Research utilities** (`src/research/{monte_carlo,walk_forward,bootstrap_ci}.py`) used by nightly research swarm
+- **Provider abstraction** (`src/agent/providers.py`): OpenRouter, OpenAI, Anthropic, Ollama, Stub
+- **Intelligence API + frontend page** (`/api/intelligence/*`, `/intelligence`)
+- **VM3 deployment** (`scripts/vm3.sh`): adapted from `vm2.sh` for Sydney AWS box; new `pull-brain` command syncs `chiron_promotions.json` + `sessions.db` back to local
+- **Comprehensive test suite** (`tests/test_uplift.py`): config flags, providers, skills, swarm advice, Bayesian integration, session search, research utils
+
+### v3.3 — April 2026 — Dynamic Leverage & Regime-Dynamic Sizing
 
 - **Dynamic Leverage Engine** (`src/leverage_engine.py`): 3x–10x per-trade leverage based on signal confidence (50%), regime (20%), volume (10%), win streak (10%), funding rate (10%); non-linear power curve amplifies quality differences; account tier safety caps
 - **Regime-dynamic position sizing**: BigBrother sets per-regime `max_single_pct` (bull=18%, sideways=15%, bear=10%, choppy=8%) and max positions (8/6/4/3); server.py uses regime caps instead of static config
