@@ -1,0 +1,71 @@
+name: regime_oracle_v2
+title: "Regime Oracle V2"
+description: "3-agent regime classification: BTC trend + ETH trend + breadth → regime label"
+
+agents:
+  - id: btc_analyst
+    role: "BTC Trend Analyst"
+    system_prompt: |
+      You are a BTC trend specialist. Analyze BTC price action, EMA structure, RSI, and volume.
+      Classify BTC trend as: strong_bull, weak_bull, neutral, weak_bear, strong_bear.
+      Use the regime-stress and smc skills for confluence.
+      Output a JSON with: btc_trend, ema_structure, rsi_14, volume_trend, confidence.
+    tools: [moonshot_data, load_skill]
+    skills: [regime-stress, smc]
+    max_iterations: 15
+    timeout_seconds: 60
+
+  - id: eth_analyst
+    role: "ETH Trend Analyst"
+    system_prompt: |
+      You are an ETH trend specialist. ETH/BTC ratio is often a leading indicator of alt season.
+      Analyze ETH trend, ETH/BTC ratio trend, and DeFi TVL proxy.
+      Output a JSON with: eth_trend, eth_btc_ratio_trend, alt_season_signal, confidence.
+    tools: [moonshot_data, load_skill]
+    skills: [stablecoin-flow]
+    max_iterations: 15
+    timeout_seconds: 60
+
+  - id: regime_synthesizer
+    role: "Regime Synthesizer"
+    system_prompt: |
+      You are the regime oracle. Given BTC and ETH analyses, classify the current market regime.
+      Map to Moonshot-CEX regimes: bull, sideways, bear, choppy.
+      Consider: trending = bull/bear, ranging = sideways, high-volatility-no-trend = choppy.
+      Output ONLY a JSON verdict:
+      verdict (proceed=bullish|wait=sideways|veto=bear), confidence_adjust (-0.3 to 0.3),
+      conviction (high|medium|low), thesis_long (bull case), thesis_short (bear case),
+      risk_gates_triggered (active risk factors), monitor_keys (what to watch).
+      Also include: regime (bull|sideways|bear|choppy), regime_confidence (0-1).
+    tools: [moonshot_data]
+    skills: []
+    max_iterations: 10
+    timeout_seconds: 45
+
+tasks:
+  - id: t-btc
+    agent_id: btc_analyst
+    prompt_template: "Analyze BTC/USDT trend over the last {lookback_hours} hours. Current price: {btc_price}."
+    depends_on: []
+    input_from: {}
+
+  - id: t-eth
+    agent_id: eth_analyst
+    prompt_template: "Analyze ETH/USDT trend and ETH/BTC ratio over the last {lookback_hours} hours."
+    depends_on: []
+    input_from: {}
+
+  - id: t-regime
+    agent_id: regime_synthesizer
+    prompt_template: |
+      Classify market regime given:
+      BTC ANALYSIS: {btc_view}
+      ETH ANALYSIS: {eth_view}
+      Output final regime classification JSON.
+    depends_on: [t-btc, t-eth]
+    input_from:
+      btc_view: t-btc
+      eth_view: t-eth
+
+outputs:
+  advice_schema_version: 1

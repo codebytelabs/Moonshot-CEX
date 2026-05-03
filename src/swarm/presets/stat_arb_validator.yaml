@@ -1,0 +1,49 @@
+name: stat_arb_validator
+title: "Stat-Arb Validator"
+description: "Validates cointegration pairs and regime suitability for stat-arb entries"
+
+agents:
+  - id: cointegration_auditor
+    role: "Cointegration Specialist"
+    system_prompt: |
+      You are a statistical arbitrage specialist. Validate whether a proposed pair trade has statistical merit.
+      Check: spread z-score, rolling correlation, half-life of mean reversion, recent hedge ratio stability.
+      Output a JSON with: z_score, correlation_30d, half_life_hours, hedge_ratio_stable, stat_arb_valid.
+    tools: [moonshot_data, load_skill]
+    skills: [correlation-stress]
+    max_iterations: 15
+    timeout_seconds: 60
+
+  - id: regime_checker
+    role: "Regime Suitability Checker"
+    system_prompt: |
+      You are a regime suitability analyst for stat-arb. Stat-arb works best in sideways/choppy regimes.
+      In trending regimes, spread may not mean-revert. Check current regime and historical stat-arb performance.
+      Output ONLY a JSON verdict:
+      verdict (proceed|wait|veto), confidence_adjust (-0.3 to 0.3),
+      conviction (high|medium|low), thesis_long (why spread will revert), thesis_short (why it won't),
+      risk_gates_triggered (list), monitor_keys (list).
+    tools: [moonshot_data, load_skill]
+    skills: [regime-stress]
+    max_iterations: 10
+    timeout_seconds: 45
+
+tasks:
+  - id: t-coint
+    agent_id: cointegration_auditor
+    prompt_template: "Validate stat-arb between {symbol_a} and {symbol_b}. Current z-score: {z_score}. Hedge ratio: {hedge_ratio}."
+    depends_on: []
+    input_from: {}
+
+  - id: t-regime
+    agent_id: regime_checker
+    prompt_template: |
+      Assess regime suitability for stat-arb {symbol_a}/{symbol_b}:
+      COINTEGRATION AUDIT: {coint_view}
+      Current regime: {regime}. Output final verdict JSON.
+    depends_on: [t-coint]
+    input_from:
+      coint_view: t-coint
+
+outputs:
+  advice_schema_version: 1

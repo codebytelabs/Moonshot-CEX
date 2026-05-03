@@ -5,10 +5,13 @@ Updates priors online after each trade outcome.
 """
 import math
 import time
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 from loguru import logger
 
 from .metrics import decisions_made
+
+if TYPE_CHECKING:
+    from .swarm.advice import SwarmAdvice
 
 
 SETUP_PRIORS = {
@@ -60,9 +63,10 @@ class BayesianDecisionEngine:
         if mode in MODE_THRESHOLDS:
             self.mode = mode
 
-    def decide(self, setup: dict) -> dict:
+    def decide(self, setup: dict, swarm_advice: "SwarmAdvice | None" = None, swarm_weight: float = 0.0) -> dict:
         """
         Make a trade decision for a single setup.
+        Optional swarm_advice adjusts posterior and can enforce a veto.
         Returns {action: 'enter'|'skip'|'reject', posterior: float, reasoning: str}
         """
         symbol = setup.get("symbol", "?")
@@ -161,6 +165,32 @@ class BayesianDecisionEngine:
 
         posterior = max(0.0, min(1.0, posterior))
 
+        # ── Swarm advice integration ───────────────────────────────────────
+        swarm_verdict = None
+        if swarm_advice is not None and swarm_weight > 0.0:
+            swarm_verdict = swarm_advice.verdict
+            if swarm_verdict == "veto":
+                logger.info(f"[Bayes] {setup.get('symbol','?')} VETOED by swarm (run={swarm_advice.run_id})")
+                return {
+                    "action": "reject",
+                    "posterior": 0.0,
+                    "threshold": 0.0,
+                    "prior": prior,
+                    "setup_type": setup_type,
+                    "ta_likelihood": round(ta_likelihood, 4),
+                    "ctx_likelihood": round(ctx_likelihood, 4),
+                    "vol_likelihood": round(vol_likelihood, 4),
+                    "rr_factor": round(rr_factor, 4),
+                    "reasoning": f"Swarm VETO: {swarm_advice.thesis_short[:200]}",
+                    "swarm_verdict": "veto",
+                    "swarm_run_id": swarm_advice.run_id,
+                    "timestamp": int(time.time()),
+                }
+            adjust = swarm_advice.confidence_adjust * swarm_weight
+            posterior = max(0.0, min(1.0, posterior + adjust))
+            if swarm_verdict == "proceed_reduced" and posterior > 0.0:
+                posterior *= 0.70  # signal size reduction downstream
+
         threshold = self._thresholds.get(self.mode, 0.65)
 
         if posterior >= threshold:
@@ -170,17 +200,18 @@ class BayesianDecisionEngine:
         else:
             action = "reject"
 
+        swarm_suffix = f" swarm={swarm_verdict}" if swarm_verdict else ""
         reasoning = (
             f"setup={setup_type} prior={prior:.2f} "
             f"ta={ta_likelihood:.2f} ctx={ctx_likelihood:.2f} "
             f"vol={vol_likelihood:.2f} rr={rr_factor:.2f} "
-            f"posterior={posterior:.3f} threshold={threshold:.2f} → {action}"
+            f"posterior={posterior:.3f} threshold={threshold:.2f}{swarm_suffix} → {action}"
         )
 
         decisions_made.labels(outcome=action).inc()
         logger.debug(f"[Bayes] {symbol}: {reasoning}")
 
-        return {
+        result = {
             "action": action,
             "posterior": round(posterior, 4),
             "threshold": threshold,
@@ -193,6 +224,11 @@ class BayesianDecisionEngine:
             "reasoning": reasoning,
             "timestamp": int(time.time()),
         }
+        if swarm_advice is not None:
+            result["swarm_verdict"] = swarm_verdict
+            result["swarm_run_id"] = swarm_advice.run_id
+            result["swarm_conviction"] = swarm_advice.conviction
+        return result
 
     def batch_decide(self, setups: list[dict]) -> list[dict]:
         """Process multiple setups and return those with action='enter'."""

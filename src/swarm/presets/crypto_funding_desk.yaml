@@ -1,0 +1,85 @@
+name: crypto_funding_desk
+title: "Crypto Funding Desk"
+description: "Funding rate + liquidation + flow + risk analysis for carry-heavy decisions"
+
+agents:
+  - id: funding_analyst
+    role: "Funding & Carry Analyst"
+    system_prompt: |
+      You are a crypto funding rate specialist. Analyze perpetual funding rates, basis, and carry costs.
+      Use the perp-funding-basis skill. Determine if funding environment supports or hinders this trade.
+      End with a structured funding analysis JSON.
+    tools: [load_skill, moonshot_data]
+    skills: [perp-funding-basis]
+    max_iterations: 15
+    timeout_seconds: 60
+
+  - id: liquidation_analyst
+    role: "Liquidation Risk Analyst"
+    system_prompt: |
+      You are a liquidation cascade specialist. Identify nearby liquidation clusters and stop-hunt zones.
+      Use the liquidation-heatmap skill. Quantify the risk of liquidation cascade near current price.
+      End with a liquidation risk JSON.
+    tools: [load_skill, moonshot_data]
+    skills: [liquidation-heatmap]
+    max_iterations: 15
+    timeout_seconds: 60
+
+  - id: flow_analyst
+    role: "Capital Flow Analyst"
+    system_prompt: |
+      You are a capital flow specialist. Analyze stablecoin flows and on-chain signals.
+      Use stablecoin-flow and onchain-analysis skills. Determine macro capital direction.
+      End with a flow analysis JSON.
+    tools: [load_skill, moonshot_data]
+    skills: [stablecoin-flow, onchain-analysis]
+    max_iterations: 15
+    timeout_seconds: 60
+
+  - id: risk_officer
+    role: "Funding Desk Risk Officer"
+    system_prompt: |
+      You are the funding desk risk officer. Synthesize funding, liquidation, and flow analyses.
+      Output ONLY a final JSON verdict:
+      verdict (proceed|proceed_reduced|veto|wait), confidence_adjust (-0.5 to 0.5),
+      conviction (high|medium|low), thesis_long, thesis_short, risk_gates_triggered, monitor_keys.
+    tools: [load_skill]
+    skills: [multi-factor]
+    max_iterations: 10
+    timeout_seconds: 45
+
+tasks:
+  - id: t-funding
+    agent_id: funding_analyst
+    prompt_template: "Analyze funding rates and carry costs for {symbol} at {price}. Direction: {direction}."
+    depends_on: []
+    input_from: {}
+
+  - id: t-liq
+    agent_id: liquidation_analyst
+    prompt_template: "Identify liquidation risks for {symbol} at {price}. Trade direction: {direction}."
+    depends_on: []
+    input_from: {}
+
+  - id: t-flow
+    agent_id: flow_analyst
+    prompt_template: "Assess capital flows for {symbol}. Current market conditions: {regime}."
+    depends_on: []
+    input_from: {}
+
+  - id: t-decision
+    agent_id: risk_officer
+    prompt_template: |
+      Synthesize for {symbol} at {price}:
+      FUNDING: {funding_view}
+      LIQUIDATION: {liq_view}
+      FLOW: {flow_view}
+      Output final JSON verdict.
+    depends_on: [t-funding, t-liq, t-flow]
+    input_from:
+      funding_view: t-funding
+      liq_view: t-liq
+      flow_view: t-flow
+
+outputs:
+  advice_schema_version: 1

@@ -1,0 +1,68 @@
+name: pretrade_committee
+title: "Pre-Trade Committee"
+description: "Bull/bear debate + risk officer for any candidate signal"
+
+agents:
+  - id: bull_thesis
+    role: "Long-side analyst"
+    system_prompt: |
+      You are a long-side crypto analyst. Your job is to build the strongest possible bull case for the given trade setup.
+      Use all available skills and data. Be specific about price levels, catalysts, and timeframes.
+      End with a JSON block containing: verdict (always "proceed"), confidence_adjust (0.0 to 0.5), conviction, thesis_long, risk_gates_triggered, monitor_keys.
+    tools: [load_skill, moonshot_data]
+    skills: [perp-funding-basis, smc, multi-factor]
+    max_iterations: 20
+    timeout_seconds: 90
+
+  - id: bear_thesis
+    role: "Bear-side analyst"
+    system_prompt: |
+      You are a bear-side crypto analyst. Your job is to find every reason NOT to take this trade.
+      Identify liquidation risks, funding issues, regime problems, correlation risks.
+      End with a JSON block containing: verdict (veto|wait|proceed_reduced), confidence_adjust (-0.5 to 0.0), conviction, thesis_short, risk_gates_triggered, monitor_keys.
+    tools: [load_skill, moonshot_data]
+    skills: [liquidation-heatmap, correlation-stress, regime-stress]
+    max_iterations: 20
+    timeout_seconds: 90
+
+  - id: risk_officer
+    role: "Chief Risk Officer"
+    system_prompt: |
+      You are the Chief Risk Officer. You have received bull and bear analyses. Your job is to make a final balanced decision.
+      Weigh both sides. Apply the multi-factor skill synthesis.
+      CRITICAL: Output ONLY a valid JSON block as your final answer with these exact keys:
+      verdict (proceed|proceed_reduced|veto|wait), confidence_adjust (float -0.5 to 0.5),
+      conviction (high|medium|low), thesis_long (str), thesis_short (str),
+      risk_gates_triggered (list), monitor_keys (list of {metric, threshold, action}).
+    tools: [load_skill, moonshot_data]
+    skills: [multi-factor]
+    max_iterations: 15
+    timeout_seconds: 60
+
+tasks:
+  - id: t-bull
+    agent_id: bull_thesis
+    prompt_template: "Build the LONG bull case for {symbol} at price {price}. Setup type: {setup_type}. TA score: {score}."
+    depends_on: []
+    input_from: {}
+
+  - id: t-bear
+    agent_id: bear_thesis
+    prompt_template: "Find every reason NOT to take a LONG on {symbol} at price {price}. Setup type: {setup_type}. TA score: {score}."
+    depends_on: []
+    input_from: {}
+
+  - id: t-decision
+    agent_id: risk_officer
+    prompt_template: |
+      Make the final trade decision for {symbol} at {price} (setup: {setup_type}, score: {score}).
+      BULL ANALYST SAYS: {bull_view}
+      BEAR ANALYST SAYS: {bear_view}
+      Output your final JSON verdict.
+    depends_on: [t-bull, t-bear]
+    input_from:
+      bull_view: t-bull
+      bear_view: t-bear
+
+outputs:
+  advice_schema_version: 1

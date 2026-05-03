@@ -9,6 +9,8 @@ import httpx
 from loguru import logger
 from pydantic import BaseModel, Field
 
+from .config import get_settings
+
 _SUPPORTED_STRATEGIES = {"ema_trend", "vwap_momentum", "bb_squeeze", "bb_mean_rev"}
 _SETUP_TO_STRATEGY = {
     "ema_trend": "ema_trend",
@@ -43,9 +45,9 @@ class ChironCoach:
         risk_manager=None,
         regime_engine=None,
         openrouter_api_key: Optional[str] = None,
-        openrouter_base_url: str = "https://openrouter.ai/api/v1",
-        openrouter_model: str = "anthropic/claude-haiku-4.5",
-        openrouter_fallback_model: str = "google/gemini-3.1-flash-lite-preview",
+        openrouter_base_url: Optional[str] = None,
+        openrouter_model: Optional[str] = None,
+        openrouter_fallback_model: Optional[str] = None,
         enabled: bool = True,
         llm_enabled: bool = True,
         interval_hours: int = 6,
@@ -71,10 +73,11 @@ class ChironCoach:
         self.db = db
         self.risk_manager = risk_manager
         self.regime_engine = regime_engine
-        self.api_key = openrouter_api_key or ""
-        self.base_url = openrouter_base_url.rstrip("/")
-        self.model = openrouter_model
-        self.fallback_model = openrouter_fallback_model
+        _cfg = get_settings()
+        self.api_key = openrouter_api_key or _cfg.openrouter_api_key or ""
+        self.base_url = (openrouter_base_url or _cfg.openrouter_base_url).rstrip("/")
+        self.model = openrouter_model or _cfg.openrouter_primary_model
+        self.fallback_model = openrouter_fallback_model or _cfg.openrouter_fallback_model
         self.enabled = enabled
         self.llm_enabled = llm_enabled
         self.interval_hours = max(1, int(interval_hours))

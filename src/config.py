@@ -180,6 +180,23 @@ class Settings(BaseSettings):
     mutator_min_score_floor: float = Field(default=35.0, alias="MUTATOR_MIN_SCORE_FLOOR")  # raised from 15 — score can never drop below meaningful threshold
     mutator_min_score_ceiling: float = Field(default=60.0, alias="MUTATOR_MIN_SCORE_CEILING")
 
+    # ── Agent / Swarm (Vibe-Trading uplift) ─────────────────────────────────
+    agent_provider: str = Field(default="openrouter", alias="AGENT_PROVIDER")
+    agent_model: Optional[str] = Field(default=None, alias="AGENT_MODEL")
+    agent_token_budget: int = Field(default=40_000, alias="AGENT_TOKEN_BUDGET")
+    agent_max_run_usd: float = Field(default=0.50, alias="AGENT_MAX_RUN_USD")
+    agent_daily_usd_cap: float = Field(default=20.0, alias="AGENT_DAILY_USD_CAP")
+    swarm_enabled: bool = Field(default=False, alias="SWARM_ENABLED")
+    swarm_preset_path: str = Field(default="src/swarm/presets", alias="SWARM_PRESET_PATH")
+    swarm_weight: float = Field(default=0.0, alias="SWARM_WEIGHT")
+    swarm_veto_honored: bool = Field(default=True, alias="SWARM_VETO_HONORED")
+    swarm_min_score: float = Field(default=60.0, alias="SWARM_MIN_SCORE")
+    swarm_max_run_usd: float = Field(default=0.50, alias="SWARM_MAX_RUN_USD")
+    swarm_timeout_seconds: int = Field(default=30, alias="SWARM_TIMEOUT_SECONDS")
+    memory_dir: str = Field(default="data/memory", alias="MEMORY_DIR")
+    sessions_db_path: str = Field(default="data/sessions.db", alias="SESSIONS_DB_PATH")
+    chiron_skill_writer: bool = Field(default=False, alias="CHIRON_SKILL_WRITER")
+
     # ── Timing ──────────────────────────────────────────────────────────────
     cycle_interval_seconds: int = Field(default=30, alias="SWARM_CYCLE_INTERVAL_SECONDS")
     network_error_wait_seconds: int = Field(default=45, alias="NETWORK_ERROR_WAIT_SECONDS")

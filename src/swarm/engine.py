@@ -1,0 +1,160 @@
+"""
+SwarmEngine — DAG multi-agent executor.
+Runs tasks in topological layers using asyncio.gather for parallelism.
+Emits a SwarmAdvice at the end.
+"""
+from __future__ import annotations
+
+import asyncio
+import time
+import uuid
+from typing import Any
+
+from loguru import logger
+
+from ..agent.context import ContextBuilder
+from ..agent.loop import AgentLoop
+from ..agent.memory import WorkspaceMemory
+from ..agent.providers import ChatLLM
+from ..agent.skills import SkillLoader
+from ..agent.tools import ToolRegistry
+from ..agent.trace import TraceWriter
+from .advice import SwarmAdvice
+from .preset_loader import SwarmPreset, TaskSpec
+
+
+class SwarmEngine:
+    def __init__(
+        self,
+        chat: ChatLLM,
+        registry: ToolRegistry,
+        skill_loader: SkillLoader | None = None,
+        base_trace_dir: str = "data/agent_runs",
+    ) -> None:
+        self._chat = chat
+        self._registry = registry
+        self._skills = skill_loader
+        self._base_trace_dir = base_trace_dir
+
+    async def run(
+        self,
+        preset: SwarmPreset,
+        inputs: dict[str, Any],
+        budget_usd: float = 0.50,
+        timeout_seconds: int = 30,
+    ) -> SwarmAdvice:
+        run_id = str(uuid.uuid4())[:8]
+        t0 = time.monotonic()
+        total_cost = 0.0
+        task_outputs: dict[str, str] = {}
+
+        logger.info(f"[swarm] Starting preset='{preset.name}' run_id={run_id} budget=${budget_usd:.2f}")
+
+        try:
+            layers = preset.topological_layers()
+        except ValueError as exc:
+            logger.error(f"[swarm] Preset topology error: {exc}")
+            return SwarmAdvice.neutral(preset=preset.name, run_id=run_id)
+
+        try:
+            async with asyncio.timeout(timeout_seconds):
+                for layer_idx, layer_tasks in enumerate(layers):
+                    results = await asyncio.gather(
+                        *[
+                            self._run_task(
+                                task=task,
+                                preset=preset,
+                                inputs=inputs,
+                                task_outputs=task_outputs,
+                                budget_usd=budget_usd - total_cost,
+                                run_id=f"{run_id}-t{layer_idx}",
+                            )
+                            for task in layer_tasks
+                        ],
+                        return_exceptions=True,
+                    )
+                    for task, result in zip(layer_tasks, results):
+                        if isinstance(result, Exception):
+                            logger.warning(f"[swarm] Task '{task.id}' failed: {result}")
+                            task_outputs[task.id] = f"[Task failed: {result}]"
+                        else:
+                            text, cost = result
+                            task_outputs[task.id] = text
+                            total_cost += cost
+                        if total_cost >= budget_usd:
+                            logger.warning(f"[swarm] Budget ${budget_usd:.2f} exhausted after layer {layer_idx}")
+                            break
+
+        except asyncio.TimeoutError:
+            logger.warning(f"[swarm] Timeout after {timeout_seconds}s for run {run_id}")
+
+        latency_ms = int((time.monotonic() - t0) * 1000)
+
+        # Extract advice from last task output
+        last_task = preset.tasks[-1]
+        final_text = task_outputs.get(last_task.id, "")
+
+        advice = SwarmAdvice.from_text(
+            text=final_text,
+            preset=preset.name,
+            run_id=run_id,
+            cost_usd=total_cost,
+            latency_ms=latency_ms,
+        )
+
+        logger.info(
+            f"[swarm] Done preset='{preset.name}' run_id={run_id} "
+            f"verdict={advice.verdict} cost=${total_cost:.4f} latency={latency_ms}ms"
+        )
+        return advice
+
+    async def _run_task(
+        self,
+        task: TaskSpec,
+        preset: SwarmPreset,
+        inputs: dict[str, Any],
+        task_outputs: dict[str, str],
+        budget_usd: float,
+        run_id: str,
+    ) -> tuple[str, float]:
+        agent_spec = preset.agent(task.agent_id)
+        if agent_spec is None:
+            return f"[Agent '{task.agent_id}' not found in preset]", 0.0
+
+        # Build prompt from template + dependency outputs
+        prompt = task.prompt_template
+        for key, value in inputs.items():
+            prompt = prompt.replace(f"{{{key}}}", str(value))
+        for dep_key, dep_task_id in task.input_from.items():
+            dep_text = task_outputs.get(dep_task_id, "[not available]")
+            prompt = prompt.replace(f"{{{dep_key}}}", dep_text[:2000])
+
+        # Assemble skill hints
+        skill_hints = ""
+        if self._skills and agent_spec.skills:
+            skill_hints = self._skills.system_prompt_for(agent_spec.skills)
+
+        trace = TraceWriter(run_id=f"{run_id}-{task.id}", base_dir=self._base_trace_dir)
+        workspace = WorkspaceMemory(goal=prompt)
+        ctx = ContextBuilder(persona=agent_spec.system_prompt)
+
+        loop = AgentLoop(
+            chat=self._chat,
+            registry=self._registry,
+            context=ctx,
+            trace=trace,
+            workspace=workspace,
+            max_iterations=agent_spec.max_iterations,
+            max_run_usd=min(budget_usd, 0.30),
+        )
+
+        try:
+            async with asyncio.timeout(agent_spec.timeout_seconds):
+                result = await loop.run(
+                    prompt=prompt,
+                    tool_names=agent_spec.tools if agent_spec.tools else None,
+                    skill_hints=skill_hints,
+                )
+                return result.final_text, result.cost_usd
+        except asyncio.TimeoutError:
+            return f"[Task '{task.id}' timed out after {agent_spec.timeout_seconds}s]", 0.0

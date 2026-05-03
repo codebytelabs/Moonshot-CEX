@@ -17,6 +17,7 @@ from loguru import logger
 import httpx
 import numpy as np
 
+from .config import get_settings
 from .risk_manager import RiskManager
 from .bayesian_engine import BayesianDecisionEngine
 from .alerts import AlertManager
@@ -172,8 +173,8 @@ class BigBrotherAgent:
         bayesian_engine: BayesianDecisionEngine,
         alerts: Optional[AlertManager] = None,
         openrouter_api_key: Optional[str] = None,
-        openrouter_base_url: str = "https://openrouter.ai/api/v1",
-        openrouter_model: str = "google/gemini-2.5-flash-lite-preview-09-2025",
+        openrouter_base_url: Optional[str] = None,
+        openrouter_model: Optional[str] = None,
         llm_macro_enabled: bool = False,
         regime_detection_interval_cycles: int = 10,
         bull_threshold: float = 3.0,
@@ -188,9 +189,10 @@ class BigBrotherAgent:
         self.risk = risk_manager
         self.bayesian = bayesian_engine
         self.alerts = alerts
-        self.api_key = openrouter_api_key
-        self.api_base = openrouter_base_url
-        self.model = openrouter_model
+        _cfg = get_settings()
+        self.api_key = openrouter_api_key or _cfg.openrouter_api_key
+        self.api_base = (openrouter_base_url or _cfg.openrouter_base_url).rstrip("/")
+        self.model = openrouter_model or _cfg.openrouter_primary_model
         self._llm_macro_enabled = llm_macro_enabled
         self.regime_interval = regime_detection_interval_cycles
         self.bull_threshold = bull_threshold

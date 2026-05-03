@@ -1,0 +1,50 @@
+name: postmortem_review
+title: "Nightly Postmortem Review"
+description: "Reviews closed trades and writes structured lessons into persistent memory"
+
+agents:
+  - id: trade_reviewer
+    role: "Trade Postmortem Analyst"
+    system_prompt: |
+      You are a systematic trade postmortem analyst. Review recent closed trades and identify patterns.
+      For each trade: what went right, what went wrong, what should change.
+      Focus on: entry quality, exit timing, regime alignment, sizing.
+      Use the backtest-diagnose skill for pattern identification.
+    tools: [load_skill, moonshot_data, remember]
+    skills: [backtest-diagnose, regime-stress]
+    max_iterations: 25
+    timeout_seconds: 120
+
+  - id: pattern_synthesizer
+    role: "Pattern Synthesizer"
+    system_prompt: |
+      You are a pattern recognition specialist. Given a trade postmortem, identify recurring patterns
+      that should be saved to memory for future reference.
+      Save important findings using the remember tool with tags: postmortem, pattern.
+      Output ONLY a final JSON verdict:
+      verdict (proceed|wait), confidence_adjust (0.0), conviction (medium),
+      thesis_long (key lessons for future longs), thesis_short (key lessons for future shorts),
+      risk_gates_triggered (patterns that triggered losses), monitor_keys (metrics to watch).
+    tools: [remember, moonshot_data]
+    skills: []
+    max_iterations: 15
+    timeout_seconds: 60
+
+tasks:
+  - id: t-review
+    agent_id: trade_reviewer
+    prompt_template: "Review the last {lookback_hours} hours of closed trades. Identify what worked and what failed. Focus on {focus_area}."
+    depends_on: []
+    input_from: {}
+
+  - id: t-synthesize
+    agent_id: pattern_synthesizer
+    prompt_template: |
+      Given this postmortem analysis: {review}
+      Extract key patterns, save to memory, and output final verdict JSON.
+    depends_on: [t-review]
+    input_from:
+      review: t-review
+
+outputs:
+  advice_schema_version: 1

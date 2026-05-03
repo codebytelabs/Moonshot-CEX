@@ -7,12 +7,14 @@ import {
   Activity,
   Building2,
   Settings,
+  Brain,
 } from "lucide-react";
 
 const NAV = [
   { href: "/", icon: LayoutDashboard, label: "Home" },
   { href: "/positions", icon: TrendingUp, label: "Positions" },
   { href: "/agents", icon: Activity, label: "Agents" },
+  { href: "/intelligence", icon: Brain, label: "Intel" },
   { href: "/office", icon: Building2, label: "Office" },
   { href: "/settings", icon: Settings, label: "Config" },
 ];

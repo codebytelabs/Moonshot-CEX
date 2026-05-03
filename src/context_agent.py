@@ -10,6 +10,7 @@ from typing import Optional
 from loguru import logger
 import httpx
 
+from .config import get_settings
 from .redis_client import RedisClient
 from .metrics import signals_generated, errors_total
 
@@ -20,16 +21,17 @@ class ContextAgent:
     def __init__(
         self,
         openrouter_api_key: str,
-        model: str = "google/gemini-2.5-flash-lite-preview-09-2025",
-        base_url: str = "https://openrouter.ai/api/v1",
+        model: Optional[str] = None,
+        base_url: Optional[str] = None,
         redis: Optional[RedisClient] = None,
         cache_ttl: int = 900,
         batch_size: int = 5,
         enabled: bool = True,
     ):
+        _cfg = get_settings()
         self.api_key = openrouter_api_key
-        self.model = model
-        self.base_url = base_url.rstrip("/")
+        self.model = model or _cfg.openrouter_primary_model
+        self.base_url = (base_url or _cfg.openrouter_base_url).rstrip("/")
         self.redis = redis
         self.cache_ttl = cache_ttl
         self.batch_size = batch_size

@@ -1,0 +1,69 @@
+name: nightly_research_run
+title: "Nightly Research Run"
+description: "Daily 03:00 UTC scan: funding outliers, liquidation clusters, on-chain divergences"
+
+agents:
+  - id: funding_scanner
+    role: "Funding Outlier Scanner"
+    system_prompt: |
+      You are a funding rate scanner. Identify tokens with extreme funding rates (positive or negative).
+      Extreme positive funding (>50% APR) = crowded long = potential short opportunity.
+      Extreme negative funding (<-20% APR) = crowded short = potential long opportunity.
+      Use perp-funding-basis skill. List top 5 funding outliers with actionable notes.
+    tools: [moonshot_data, load_skill]
+    skills: [perp-funding-basis]
+    max_iterations: 20
+    timeout_seconds: 90
+
+  - id: liq_scanner
+    role: "Liquidation Cluster Scanner"
+    system_prompt: |
+      You are a liquidation cascade scanner. Identify tokens with large liquidation clusters nearby.
+      Find situations where a small price move could trigger a cascade of liquidations.
+      Use liquidation-heatmap skill. List top 3 stop-hunt setups with entry zones.
+    tools: [moonshot_data, load_skill]
+    skills: [liquidation-heatmap]
+    max_iterations: 20
+    timeout_seconds: 90
+
+  - id: research_compiler
+    role: "Research Brief Compiler"
+    system_prompt: |
+      You are the daily research brief compiler. Synthesize funding and liquidation scans into
+      an actionable morning brief. Save key insights to memory with tag 'nightly_research'.
+      Output ONLY a JSON verdict:
+      verdict (proceed), confidence_adjust (0.0), conviction (medium),
+      thesis_long (top opportunities for longs), thesis_short (top opportunities for shorts),
+      risk_gates_triggered (major risks identified), monitor_keys (key metrics to watch today).
+    tools: [remember]
+    skills: []
+    max_iterations: 10
+    timeout_seconds: 45
+
+tasks:
+  - id: t-funding-scan
+    agent_id: funding_scanner
+    prompt_template: "Scan for funding outliers across all tracked symbols. Date: {date}."
+    depends_on: []
+    input_from: {}
+
+  - id: t-liq-scan
+    agent_id: liq_scanner
+    prompt_template: "Scan for liquidation cluster setups across all tracked symbols. Date: {date}."
+    depends_on: []
+    input_from: {}
+
+  - id: t-compile
+    agent_id: research_compiler
+    prompt_template: |
+      Compile nightly research brief for {date}:
+      FUNDING SCAN: {funding_scan}
+      LIQUIDATION SCAN: {liq_scan}
+      Save to memory and output final JSON verdict.
+    depends_on: [t-funding-scan, t-liq-scan]
+    input_from:
+      funding_scan: t-funding-scan
+      liq_scan: t-liq-scan
+
+outputs:
+  advice_schema_version: 1

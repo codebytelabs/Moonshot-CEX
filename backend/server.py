@@ -43,6 +43,16 @@ from src.strategy_manager import StrategyManager, compute_old_strategy_merge_cap
 from src.strategies.regime_engine import RegimeEngine
 from src.leverage_engine import LeverageEngine
 from src.chiron import ChironCoach
+from src.agent.providers import build_provider
+from src.agent.skills import SkillLoader
+from src.agent.persistent_memory import PersistentMemory
+from src.agent.tools import ToolRegistry
+from src.swarm.engine import SwarmEngine
+from src.swarm.preset_loader import PresetLoader
+from src.swarm.advice import SwarmAdvice
+from src.tools.moonshot_data_tool import MoonshotDataTool
+from src.tools.remember_tool import RememberTool
+from src.tools.load_skill_tool import LoadSkillTool
 
 # ── Global state ──────────────────────────────────────────────────────────────
 cfg = get_settings()
@@ -117,6 +127,15 @@ _regime_engine: Optional[RegimeEngine] = None
 _futures_exchange: Optional[FuturesExchangeConnector] = None
 _futures_execution: Optional[FuturesExecutionCore] = None
 _leverage_engine: Optional[LeverageEngine] = None
+
+# ── Intelligence layer (swarm/agent) ─────────────────────────────────────────
+_skill_loader: Optional[SkillLoader] = None
+_persistent_memory: Optional[PersistentMemory] = None
+_tool_registry: Optional[ToolRegistry] = None
+_swarm_engine: Optional[SwarmEngine] = None
+_preset_loader: Optional[PresetLoader] = None
+_last_swarm_advice: Optional[SwarmAdvice] = None
+_nightly_research_task: Optional[asyncio.Task] = None
 # Cached set of symbols with LIVE exchange positions — updated at startup + every
 # orphan sweep. Used as a safety net to prevent duplicate opens when crash recovery
 # misses a position (the BTR 3× bug: transient API → bot lost track → re-entered).
@@ -518,6 +537,37 @@ async def _startup():
         git_committer_email=cfg.chiron_git_committer_email,
     )
     _set_chiron_promoted_overrides(_chiron.load_promoted_overrides())
+
+    # ── Intelligence Layer (Swarm / Skills / Memory) ───────────────────────
+    global _skill_loader, _persistent_memory, _tool_registry, _swarm_engine, _preset_loader
+    try:
+        _skill_loader = SkillLoader(skills_dir="src/skills")
+        _persistent_memory = PersistentMemory(memory_dir=cfg.memory_dir)
+        _preset_loader = PresetLoader(preset_dir=cfg.swarm_preset_path)
+
+        _tool_registry = ToolRegistry()
+        _tool_registry.register(MoonshotDataTool(
+            risk_manager=_risk_manager,
+            position_manager=_position_manager,
+            bigbrother=_bigbrother,
+            db=_db,
+        ))
+        _tool_registry.register(RememberTool(memory=_persistent_memory))
+        _tool_registry.register(LoadSkillTool(loader=_skill_loader))
+
+        if cfg.swarm_enabled:
+            chat_provider = build_provider(cfg)
+            _swarm_engine = SwarmEngine(
+                chat=chat_provider,
+                registry=_tool_registry,
+                skill_loader=_skill_loader,
+                base_trace_dir="data/agent_runs",
+            )
+            logger.info(f"[Intelligence] SwarmEngine ready — presets: {_preset_loader.list()}")
+        else:
+            logger.info("[Intelligence] Swarm disabled (SWARM_ENABLED=false). Skills+memory loaded.")
+    except Exception as _ie:
+        logger.warning(f"[Intelligence] Initialization warning: {_ie}")
 
     # ── Futures Mode Setup ─────────────────────────────────────────────────
     _is_futures = cfg.trading_mode.lower() == "futures"
@@ -4672,6 +4722,100 @@ async def tc_agents():
             {"id": "risk", "name": "Risk Manager", "role": "Risk Control"},
         ]
     }
+
+
+# ── Intelligence Layer API ───────────────────────────────────────────────────
+
+@app.get("/api/intelligence/status")
+async def intelligence_status():
+    """Status of the swarm/agent/skills intelligence layer."""
+    return {
+        "swarm_enabled": cfg.swarm_enabled,
+        "swarm_weight": cfg.swarm_weight,
+        "swarm_veto_honored": cfg.swarm_veto_honored,
+        "swarm_engine_ready": _swarm_engine is not None,
+        "presets_loaded": _preset_loader.list() if _preset_loader else [],
+        "skills_loaded": [s.name for s in _skill_loader.list()] if _skill_loader else [],
+        "last_advice": _last_swarm_advice.to_dict() if _last_swarm_advice else None,
+    }
+
+
+@app.get("/api/intelligence/skills")
+async def list_skills():
+    if not _skill_loader:
+        return {"ok": False, "skills": []}
+    return {
+        "ok": True,
+        "skills": [
+            {"name": s.name, "category": s.category, "triggers": s.triggers}
+            for s in _skill_loader.list()
+        ],
+    }
+
+
+@app.get("/api/intelligence/memory")
+async def get_memory(query: str = "", limit: int = 20):
+    if not _persistent_memory:
+        return {"ok": False, "entries": []}
+    entries = _persistent_memory.recall(query=query, limit=limit)
+    return {"ok": True, "entries": entries, "count": len(entries)}
+
+
+@app.post("/api/intelligence/memory/save")
+async def save_memory(payload: dict):
+    if not _persistent_memory:
+        return {"ok": False, "error": "memory not initialized"}
+    text = payload.get("text", "")
+    tags = payload.get("tags", [])
+    entry_id = _persistent_memory.save(text, tags=tags)
+    return {"ok": True, "id": entry_id}
+
+
+@app.post("/api/intelligence/run")
+async def run_swarm_preset(payload: dict):
+    """Run a swarm preset with given inputs. Shadow mode — does not affect trading."""
+    global _last_swarm_advice
+    if not _swarm_engine or not _preset_loader:
+        raise HTTPException(status_code=503, detail="SwarmEngine not initialized (SWARM_ENABLED=false?)")
+    preset_name = payload.get("preset", "pretrade_committee")
+    inputs = payload.get("inputs", {})
+    preset = _preset_loader.get(preset_name)
+    if preset is None:
+        raise HTTPException(status_code=404, detail=f"Preset '{preset_name}' not found")
+    advice = await _swarm_engine.run(
+        preset=preset,
+        inputs=inputs,
+        budget_usd=cfg.swarm_max_run_usd,
+        timeout_seconds=cfg.swarm_timeout_seconds,
+    )
+    _last_swarm_advice = advice
+    return {"ok": True, "advice": advice.to_dict()}
+
+
+@app.get("/api/intelligence/presets")
+async def list_presets():
+    if not _preset_loader:
+        return {"ok": False, "presets": []}
+    names = _preset_loader.list()
+    return {"ok": True, "presets": names}
+
+
+@app.get("/api/intelligence/traces")
+async def list_traces(limit: int = 10):
+    """List recent agent run traces."""
+    trace_dir = Path("data/agent_runs")
+    if not trace_dir.exists():
+        return {"ok": True, "runs": []}
+    runs = []
+    import json as _json
+    for run_dir in sorted(trace_dir.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True)[:limit]:
+        summary_file = run_dir / "summary.json"
+        if summary_file.exists():
+            try:
+                runs.append(_json.loads(summary_file.read_text()))
+            except Exception:
+                runs.append({"run_id": run_dir.name})
+    return {"ok": True, "runs": runs, "count": len(runs)}
 
 
 # ── Prometheus metrics ────────────────────────────────────────────────────────
