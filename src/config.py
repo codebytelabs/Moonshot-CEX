@@ -200,6 +200,14 @@ class Settings(BaseSettings):
     swarm_task_timeout_ms: int = Field(default=8000, alias="SWARM_TASK_TIMEOUT_MS")
     swarm_max_run_usd: float = Field(default=0.50, alias="SWARM_MAX_RUN_USD")
     swarm_timeout_seconds: int = Field(default=30, alias="SWARM_TIMEOUT_SECONDS")
+    # Per-symbol cooldown — don't re-evaluate the same symbol within this window.
+    # Prevents the cycle (every ~30s) from hammering the LLM with the same setup.
+    # Default 30 min: a setup that's still valid 30 min later is worth re-checking.
+    swarm_per_symbol_cooldown_sec: int = Field(default=1800, alias="SWARM_PER_SYMBOL_COOLDOWN_SEC")
+    # Global hourly rate limit — hard cap regardless of setups
+    swarm_max_calls_per_hour: int = Field(default=8, alias="SWARM_MAX_CALLS_PER_HOUR")
+    # Daily cost kill-switch — stop calling swarm if today's spend exceeds this
+    swarm_daily_cost_cap_usd: float = Field(default=1.0, alias="SWARM_DAILY_COST_CAP_USD")
     memory_dir: str = Field(default="data/memory", alias="MEMORY_DIR")
     sessions_db_path: str = Field(default="data/sessions.db", alias="SESSIONS_DB_PATH")
     chiron_skill_writer: bool = Field(default=False, alias="CHIRON_SKILL_WRITER")

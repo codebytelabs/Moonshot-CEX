@@ -154,6 +154,12 @@ _preset_loader: Optional[PresetLoader] = None
 _last_swarm_advice: Optional[SwarmAdvice] = None
 _swarm_latency_ms_recent: deque[int] = deque(maxlen=50)
 _swarm_timeout_recent: deque[int] = deque(maxlen=50)
+# Per-symbol cooldown timestamps {symbol: monotonic_ts_of_last_call}
+_swarm_last_call_per_symbol: dict[str, float] = {}
+# Sliding window of all swarm call timestamps (monotonic) for rate limit
+_swarm_call_timestamps: deque[float] = deque(maxlen=500)
+# Sliding window of (utc_epoch, cost_usd) tuples for daily cost cap
+_swarm_call_costs: deque[tuple[float, float]] = deque(maxlen=2000)
 _nightly_research_task: Optional[asyncio.Task] = None
 # Cached set of symbols with LIVE exchange positions — updated at startup + every
 # orphan sweep. Used as a safety net to prevent duplicate opens when crash recovery
@@ -267,6 +273,69 @@ def _set_chiron_promoted_overrides(artifact: dict | None):
 def _record_swarm_advice(advice: SwarmAdvice, timed_out: bool = False) -> None:
     _swarm_latency_ms_recent.append(int(max(0, advice.latency_ms)))
     _swarm_timeout_recent.append(1 if timed_out else 0)
+
+
+def _swarm_should_call(symbol: str) -> tuple[bool, str]:
+    """Return (allowed, reason). Enforces 3-layer rate limit before LLM call:
+
+    1. Per-symbol cooldown (default 30 min) — same setup keeps re-appearing
+       on every 30s cycle; no need to ask the LLM the same question.
+    2. Hourly cap — hard ceiling on calls/hour regardless of setups.
+    3. Daily cost cap — kill switch when today's spend exceeds budget.
+    """
+    now_mono = time.monotonic()
+    now_utc = time.time()
+
+    # Layer 3: daily cost cap (cheapest check first)
+    cost_cap = float(getattr(cfg, "swarm_daily_cost_cap_usd", 1.0))
+    if cost_cap > 0:
+        day_start = now_utc - 86400.0
+        spent = sum(c for ts, c in _swarm_call_costs if ts >= day_start)
+        if spent >= cost_cap:
+            return False, f"daily_cost_cap_hit:${spent:.4f}>=${cost_cap:.2f}"
+
+    # Layer 2: hourly call limit
+    hourly_cap = int(getattr(cfg, "swarm_max_calls_per_hour", 8))
+    if hourly_cap > 0:
+        hour_ago = now_mono - 3600.0
+        recent = sum(1 for t in _swarm_call_timestamps if t >= hour_ago)
+        if recent >= hourly_cap:
+            return False, f"hourly_cap_hit:{recent}/{hourly_cap}"
+
+    # Layer 1: per-symbol cooldown
+    cooldown_sec = float(getattr(cfg, "swarm_per_symbol_cooldown_sec", 1800))
+    if cooldown_sec > 0:
+        last = _swarm_last_call_per_symbol.get(symbol, 0.0)
+        elapsed = now_mono - last if last else 1e9
+        if elapsed < cooldown_sec:
+            remaining = int(cooldown_sec - elapsed)
+            return False, f"per_symbol_cooldown:{remaining}s_remaining"
+
+    return True, "ok"
+
+
+def _swarm_record_call(symbol: str, cost_usd: float) -> None:
+    """Record a swarm call for rate-limit accounting."""
+    now_mono = time.monotonic()
+    _swarm_last_call_per_symbol[symbol] = now_mono
+    _swarm_call_timestamps.append(now_mono)
+    if cost_usd > 0:
+        _swarm_call_costs.append((time.time(), float(cost_usd)))
+
+
+def _swarm_rate_limit_snapshot() -> dict:
+    """Stats for /api/intelligence/status."""
+    now_mono = time.monotonic()
+    now_utc = time.time()
+    hour_ago = now_mono - 3600.0
+    day_start = now_utc - 86400.0
+    return {
+        "calls_last_hour": sum(1 for t in _swarm_call_timestamps if t >= hour_ago),
+        "cost_last_24h_usd": round(
+            sum(c for ts, c in _swarm_call_costs if ts >= day_start), 4
+        ),
+        "symbols_in_cooldown": len(_swarm_last_call_per_symbol),
+    }
 
 
 def _swarm_latency_snapshot() -> dict:
@@ -1189,6 +1258,20 @@ async def _run_cycle():
                 ta_score = float(setup.get("ta_score", setup.get("score", 0.0)) or 0.0)
                 setup_type = str(setup.get("setup_type") or "neutral")
 
+                # Rate limit: per-symbol cooldown + hourly cap + daily cost cap.
+                # When blocked, fall through with the setup still in approved
+                # (no veto, no confidence adjust) so trades aren't silently killed.
+                _allowed, _reason = _swarm_should_call(symbol)
+                if not _allowed:
+                    trace["steps"].append(f"swarm_rate_limit:{symbol}:{_reason}")
+                    if _reason.startswith("daily_cost_cap_hit") or _reason.startswith("hourly_cap_hit"):
+                        # Log loud — these mean the bot is calling too much
+                        logger.warning(f"[Swarm] {symbol} rate-limited: {_reason}")
+                    else:
+                        logger.debug(f"[Swarm] {symbol} cooldown: {_reason}")
+                    swarm_filtered.append(setup)
+                    continue
+
                 try:
                     advice = await _swarm_engine.run(
                         preset=preset,
@@ -1202,6 +1285,7 @@ async def _run_cycle():
                         timeout_seconds=cfg.swarm_timeout_seconds,
                     )
                     _last_swarm_advice = advice
+                    _swarm_record_call(symbol, float(advice.cost_usd or 0.0))
                     timed_out = (
                         advice.verdict == "wait"
                         and (
@@ -4962,6 +5046,7 @@ async def tc_agents():
 async def intelligence_status():
     """Status of the swarm/agent/skills intelligence layer."""
     latency_stats = _swarm_latency_snapshot()
+    rate_stats = _swarm_rate_limit_snapshot()
     return {
         "swarm_enabled": cfg.swarm_enabled,
         "swarm_weight": cfg.swarm_weight,
@@ -4969,6 +5054,9 @@ async def intelligence_status():
         "swarm_engine_ready": _swarm_engine is not None,
         "swarm_min_posterior": float(cfg.swarm_min_posterior),
         "swarm_max_per_cycle": int(cfg.swarm_max_per_cycle),
+        "swarm_per_symbol_cooldown_sec": int(cfg.swarm_per_symbol_cooldown_sec),
+        "swarm_max_calls_per_hour": int(cfg.swarm_max_calls_per_hour),
+        "swarm_daily_cost_cap_usd": float(cfg.swarm_daily_cost_cap_usd),
         "shadow_engines_enabled": cfg.shadow_engines_enabled,
         "regime_oracle_version": cfg.regime_oracle_version,
         "chiron_auto_apply_low_risk": cfg.chiron_auto_apply_low_risk,
@@ -4977,6 +5065,7 @@ async def intelligence_status():
         "skills_loaded": [s.name for s in _skill_loader.list()] if _skill_loader else [],
         "last_advice": _last_swarm_advice.to_dict() if _last_swarm_advice else None,
         **latency_stats,
+        **rate_stats,
     }
 
 
