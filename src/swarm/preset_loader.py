@@ -34,6 +34,7 @@ class TaskSpec:
     prompt_template: str
     depends_on: list[str] = field(default_factory=list)
     input_from: dict[str, str] = field(default_factory=dict)
+    timeout_ms: int = 8000
 
 
 @dataclass

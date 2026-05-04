@@ -7,6 +7,7 @@ import asyncio
 import json
 import sys
 import time
+from collections import deque
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,6 +19,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 from loguru import logger
 from motor.motor_asyncio import AsyncIOMotorClient
+import numpy as np
+import pandas as pd
 from prometheus_client import generate_latest
 
 # ── Path setup so src/ is importable ─────────────────────────────────────────
@@ -53,6 +56,13 @@ from src.swarm.advice import SwarmAdvice
 from src.tools.moonshot_data_tool import MoonshotDataTool
 from src.tools.remember_tool import RememberTool
 from src.tools.load_skill_tool import LoadSkillTool
+from src.engines.carry_engine import FundingCarryEngine, FundingOpportunity
+from src.engines.relative_strength_engine import RelativeStrengthAsset, RelativeStrengthEngine
+from src.engines.stat_arb_engine import PairCandidate, StatArbEngine
+from src.portfolio.shadow_logger import ShadowIntentLogger
+from src.portfolio.regime_oracle import RegimeOracleV2
+from src.portfolio.regime_features import compute_features
+from src.research.warehouse import Warehouse
 
 # ── Global state ──────────────────────────────────────────────────────────────
 cfg = get_settings()
@@ -127,6 +137,13 @@ _regime_engine: Optional[RegimeEngine] = None
 _futures_exchange: Optional[FuturesExchangeConnector] = None
 _futures_execution: Optional[FuturesExecutionCore] = None
 _leverage_engine: Optional[LeverageEngine] = None
+_carry_engine: Optional[FundingCarryEngine] = None
+_rs_engine: Optional[RelativeStrengthEngine] = None
+_stat_arb_engine: Optional[StatArbEngine] = None
+_shadow_logger: Optional[ShadowIntentLogger] = None
+_regime_oracle_v2: Optional[RegimeOracleV2] = None
+_warehouse: Optional[Warehouse] = None
+_regime_v2_cache: dict = {"cycle": 0, "ts": 0, "label": "unknown", "features": {}}
 
 # ── Intelligence layer (swarm/agent) ─────────────────────────────────────────
 _skill_loader: Optional[SkillLoader] = None
@@ -135,6 +152,8 @@ _tool_registry: Optional[ToolRegistry] = None
 _swarm_engine: Optional[SwarmEngine] = None
 _preset_loader: Optional[PresetLoader] = None
 _last_swarm_advice: Optional[SwarmAdvice] = None
+_swarm_latency_ms_recent: deque[int] = deque(maxlen=50)
+_swarm_timeout_recent: deque[int] = deque(maxlen=50)
 _nightly_research_task: Optional[asyncio.Task] = None
 # Cached set of symbols with LIVE exchange positions — updated at startup + every
 # orphan sweep. Used as a safety net to prevent duplicate opens when crash recovery
@@ -245,6 +264,28 @@ def _set_chiron_promoted_overrides(artifact: dict | None):
     _sync_chiron_overrides()
 
 
+def _record_swarm_advice(advice: SwarmAdvice, timed_out: bool = False) -> None:
+    _swarm_latency_ms_recent.append(int(max(0, advice.latency_ms)))
+    _swarm_timeout_recent.append(1 if timed_out else 0)
+
+
+def _swarm_latency_snapshot() -> dict:
+    if not _swarm_latency_ms_recent:
+        return {
+            "last_latency_ms": 0,
+            "p50_latency_ms_last_50": 0,
+            "p95_latency_ms_last_50": 0,
+            "timeouts_last_50": 0,
+        }
+    latencies = list(_swarm_latency_ms_recent)
+    return {
+        "last_latency_ms": int(latencies[-1]),
+        "p50_latency_ms_last_50": int(np.percentile(latencies, 50)),
+        "p95_latency_ms_last_50": int(np.percentile(latencies, 95)),
+        "timeouts_last_50": int(sum(_swarm_timeout_recent)),
+    }
+
+
 def _refresh_chiron_overrides():
     active = STATE.get("chiron_active_overrides") or {}
     expires_at = int(active.get("expires_at") or 0)
@@ -308,6 +349,8 @@ async def _startup():
     global _bayesian, _execution, _position_manager, _risk_manager, _quant_mutator
     global _bigbrother, _alerts, _swarm_task, _chiron, _chiron_task
     global _futures_exchange, _futures_execution, _leverage_engine
+    global _carry_engine, _rs_engine, _stat_arb_engine, _shadow_logger
+    global _regime_oracle_v2, _warehouse
 
     logger.info("=" * 60)
     logger.info("  MOONSHOT-CEX  starting up")
@@ -436,10 +479,6 @@ async def _startup():
         risk_manager=_risk_manager,
         bayesian_engine=_bayesian,
         alerts=_alerts,
-        openrouter_api_key=cfg.openrouter_api_key,
-        openrouter_base_url=cfg.openrouter_base_url,
-        openrouter_model=cfg.openrouter_primary_model,
-        llm_macro_enabled=cfg.llm_macro_enabled,
         regime_detection_interval_cycles=cfg.regime_detection_interval_cycles,
         bull_threshold=cfg.regime_bull_threshold,
         bear_threshold=cfg.regime_bear_threshold,
@@ -524,6 +563,7 @@ async def _startup():
         param_cooldown_hours=cfg.chiron_param_cooldown_hours,
         max_proposals_per_run=cfg.chiron_max_proposals_per_run,
         auto_apply_low_risk=cfg.chiron_auto_apply_low_risk,
+        require_consecutive_runs=cfg.chiron_require_consecutive_runs,
         promotion_enabled=cfg.chiron_promotion_enabled,
         promotion_file_path=cfg.chiron_promotion_file_path,
         promotion_min_occurrences=cfg.chiron_promotion_min_occurrences,
@@ -537,6 +577,16 @@ async def _startup():
         git_committer_email=cfg.chiron_git_committer_email,
     )
     _set_chiron_promoted_overrides(_chiron.load_promoted_overrides())
+
+    if cfg.shadow_engines_enabled:
+        _carry_engine = FundingCarryEngine(min_apr=cfg.carry_min_apr)
+        _rs_engine = RelativeStrengthEngine()
+        _stat_arb_engine = StatArbEngine()
+        _shadow_logger = ShadowIntentLogger(Path("logs/shadow_intents"))
+        logger.info("[Startup] Shadow engines enabled: carry/rs/stat_arb")
+
+    _regime_oracle_v2 = RegimeOracleV2()
+    _warehouse = Warehouse(Path("data/historical"))
 
     # ── Intelligence Layer (Swarm / Skills / Memory) ───────────────────────
     global _skill_loader, _persistent_memory, _tool_registry, _swarm_engine, _preset_loader
@@ -806,6 +856,7 @@ async def _swarm_loop():
 
 async def _run_cycle():
     global _min_score_live, _bayesian_threshold_live, _consecutive_zero_setups
+    global _last_swarm_advice
     global _blacklist_refresh_cycle
 
     _refresh_chiron_overrides()
@@ -1118,6 +1169,74 @@ async def _run_cycle():
         return posterior * ta  # higher = better opportunity
 
     approved.sort(key=_rank_score, reverse=True)
+
+    if approved and cfg.swarm_enabled and _swarm_engine and _preset_loader:
+        preset = _preset_loader.get("pretrade_committee")
+        if preset:
+            swarm_calls = 0
+            swarm_filtered: list[dict] = []
+            for setup in approved:
+                posterior = float(setup.get("decision", {}).get("posterior", 0.0))
+                if (
+                    swarm_calls >= int(cfg.swarm_max_per_cycle)
+                    or posterior < float(cfg.swarm_min_posterior)
+                ):
+                    swarm_filtered.append(setup)
+                    continue
+
+                symbol = str(setup.get("symbol") or "")
+                price = float(setup.get("price", setup.get("entry_price", 0.0)) or 0.0)
+                ta_score = float(setup.get("ta_score", setup.get("score", 0.0)) or 0.0)
+                setup_type = str(setup.get("setup_type") or "neutral")
+
+                try:
+                    advice = await _swarm_engine.run(
+                        preset=preset,
+                        inputs={
+                            "symbol": symbol,
+                            "price": price,
+                            "setup_type": setup_type,
+                            "score": ta_score,
+                        },
+                        budget_usd=cfg.swarm_max_run_usd,
+                        timeout_seconds=cfg.swarm_timeout_seconds,
+                    )
+                    _last_swarm_advice = advice
+                    timed_out = (
+                        advice.verdict == "wait"
+                        and (
+                            "timeout" in (advice.thesis_long or "").lower()
+                            or "timeout" in (advice.thesis_short or "").lower()
+                        )
+                    )
+                    _record_swarm_advice(advice, timed_out=timed_out)
+                    swarm_calls += 1
+
+                    setup["swarm_advice"] = advice.to_dict()
+                    decision = setup.get("decision")
+                    if isinstance(decision, dict):
+                        adjust = float(advice.confidence_adjust) * float(
+                            max(0.0, min(1.0, cfg.swarm_weight))
+                        )
+                        decision["posterior"] = max(
+                            0.0,
+                            min(1.0, float(decision.get("posterior", 0.0)) + adjust),
+                        )
+
+                    if advice.verdict == "veto" and cfg.swarm_veto_honored:
+                        trace["steps"].append(f"swarm_veto:{symbol}")
+                        continue
+
+                    if advice.verdict == "proceed_reduced":
+                        setup["swarm_size_mult"] = 0.70
+
+                    swarm_filtered.append(setup)
+                except Exception as exc:
+                    logger.debug(f"[Swarm] Advisory call failed for {symbol}: {exc}")
+                    swarm_filtered.append(setup)
+
+            approved = swarm_filtered
+            trace["steps"].append(f"swarm_calls:{swarm_calls}")
 
     # Log the ranked leaderboard so we can see which tokens win slots
     if approved:
@@ -1472,6 +1591,13 @@ async def _run_cycle():
             logger.info(
                 f"[Sizing] {symbol} BTC scale applied: {_effective_btc_scale:.0%} "
                 f"(btc={_btc_score:.2f} ta={_q_ta:.0f} post={_q_post:.2f})"
+            )
+
+        _swarm_size_mult = float(setup.get("swarm_size_mult", 1.0) or 1.0)
+        if 0 < _swarm_size_mult < 1.0:
+            size_usd *= _swarm_size_mult
+            logger.info(
+                f"[Sizing] {symbol} swarm reduced sizing: {_swarm_size_mult:.0%}"
             )
 
         # Cap: use regime-dynamic max_single_pct (from BigBrother) instead of static config.
@@ -1905,6 +2031,33 @@ async def _run_cycle():
         except Exception as _sv_err:
             logger.warning(f"[Supervisor] Loop error: {_sv_err}")
 
+    if _shadow_logger and _carry_engine and _rs_engine and _stat_arb_engine:
+        try:
+            await _run_shadow_engines(
+                approved_setups=approved,
+                equity=equity,
+                regime=STATE.get("regime", "sideways"),
+                funding_rates=_funding_rates,
+            )
+        except Exception as exc:
+            logger.warning(f"[Shadow] cycle error: {exc}")
+
+    if _regime_oracle_v2 and _warehouse and cycle % 5 == 0:
+        try:
+            now_ts = int(time.time())
+            features = compute_features(_warehouse, as_of_ts=now_ts)
+            label = _regime_oracle_v2.classify_v2(features)
+            _regime_v2_cache.update(
+                {
+                    "cycle": cycle,
+                    "ts": now_ts,
+                    "label": label,
+                    "features": features.__dict__,
+                }
+            )
+        except Exception as exc:
+            logger.debug(f"[RegimeV2] cache update error: {exc}")
+
     logger.info(
         f"[Swarm] Cycle {cycle} complete | "
         f"regime={bb_result['regime']} mode={bb_result['mode']} "
@@ -1929,6 +2082,81 @@ async def _tick_positions() -> list[dict]:
             except Exception:
                 pass  # non-critical — next tick will retry
     return [e for e in exits if e is not None]
+
+
+async def _run_shadow_engines(
+    approved_setups: list[dict],
+    equity: float,
+    regime: str,
+    funding_rates: dict[str, float],
+) -> None:
+    if not (_shadow_logger and _carry_engine and _rs_engine and _stat_arb_engine):
+        return
+
+    if not approved_setups:
+        return
+
+    equity_usd = float(max(equity, 1_000.0))
+
+    carry_opps: list[FundingOpportunity] = []
+    rs_assets: list[RelativeStrengthAsset] = []
+    stat_prices: dict[str, float] = {}
+
+    for setup in approved_setups:
+        symbol = str(setup.get("symbol") or "")
+        if not symbol:
+            continue
+
+        ta_score = float(setup.get("ta_score", 50.0) or 50.0)
+        score01 = max(0.0, min(1.0, ta_score / 100.0))
+        funding = float(funding_rates.get(symbol, setup.get("funding_rate", 0.0) or 0.0))
+        quote_vol = float(setup.get("quote_volume_usd", 100_000_000.0) or 100_000_000.0)
+        mark_price = float(setup.get("price", setup.get("entry_price", 100.0)) or 100.0)
+
+        carry_opps.append(
+            FundingOpportunity(
+                symbol=symbol,
+                funding_rate_8h=funding,
+                quote_volume_usd=quote_vol,
+                mark_price=mark_price,
+                expected_windows=1,
+            )
+        )
+
+        rs_assets.append(
+            RelativeStrengthAsset(
+                symbol=symbol,
+                momentum_4h=(score01 - 0.5) * 0.06,
+                momentum_24h=(score01 - 0.5) * 0.18,
+                volatility_24h=max(0.02, float(setup.get("atr_pct", 0.05) or 0.05)),
+                quote_volume_usd=quote_vol,
+                funding_rate_8h=funding,
+                spread_bps=8.0,
+                sector="generic",
+            )
+        )
+        stat_prices[symbol] = mark_price
+
+    carry_intents = _carry_engine.generate_intents(carry_opps, equity_usd=equity_usd, regime=regime)
+    for intent in carry_intents:
+        _shadow_logger.log(intent, regime=regime, meta={"source": "cycle", "engine": "carry"})
+
+    rs_intents = _rs_engine.generate_intents(rs_assets, equity_usd=equity_usd, regime=regime)
+    for intent in rs_intents:
+        _shadow_logger.log(intent, regime=regime, meta={"source": "cycle", "engine": "relative_strength"})
+
+    symbols = list(stat_prices.keys())
+    if len(symbols) >= 2:
+        first, second = symbols[0], symbols[1]
+        idx = pd.date_range(end=datetime.now(timezone.utc), periods=80, freq="h")
+        p1 = float(stat_prices[first])
+        p2 = float(stat_prices[second])
+        s1 = pd.Series(np.linspace(max(1e-6, p1 * 0.95), p1, num=80), index=idx)
+        s2 = pd.Series(np.linspace(max(1e-6, p2 * 0.95), p2, num=80), index=idx)
+        pair = PairCandidate(y_symbol=first, x_symbol=second, y_prices=s1, x_prices=s2, min_correlation=0.2)
+        stat_intents = _stat_arb_engine.generate_intents([pair], equity_usd=equity_usd, regime=regime)
+        for intent in stat_intents:
+            _shadow_logger.log(intent, regime=regime, meta={"source": "cycle", "engine": "stat_arb"})
 
 
 async def _check_position_health():
@@ -4729,6 +4957,7 @@ async def tc_agents():
 @app.get("/api/intelligence/status")
 async def intelligence_status():
     """Status of the swarm/agent/skills intelligence layer."""
+    latency_stats = _swarm_latency_snapshot()
     return {
         "swarm_enabled": cfg.swarm_enabled,
         "swarm_weight": cfg.swarm_weight,
@@ -4737,6 +4966,23 @@ async def intelligence_status():
         "presets_loaded": _preset_loader.list() if _preset_loader else [],
         "skills_loaded": [s.name for s in _skill_loader.list()] if _skill_loader else [],
         "last_advice": _last_swarm_advice.to_dict() if _last_swarm_advice else None,
+        **latency_stats,
+    }
+
+
+@app.get("/api/shadow/intents")
+async def shadow_intents(hours: int = 24):
+    if not _shadow_logger:
+        return {"enabled": False, "intents": []}
+    return {"enabled": True, "intents": _shadow_logger.read_recent(hours)}
+
+
+@app.get("/api/regime/v2")
+async def regime_v2_status():
+    return {
+        "enabled": _regime_oracle_v2 is not None,
+        "version": cfg.regime_oracle_version,
+        "cache": dict(_regime_v2_cache),
     }
 
 
@@ -4789,6 +5035,14 @@ async def run_swarm_preset(payload: dict):
         timeout_seconds=cfg.swarm_timeout_seconds,
     )
     _last_swarm_advice = advice
+    timed_out = (
+        advice.verdict == "wait"
+        and (
+            "timeout" in (advice.thesis_long or "").lower()
+            or "timeout" in (advice.thesis_short or "").lower()
+        )
+    )
+    _record_swarm_advice(advice, timed_out=timed_out)
     return {"ok": True, "advice": advice.to_dict()}
 
 

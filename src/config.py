@@ -69,11 +69,12 @@ class Settings(BaseSettings):
     chiron_interval_hours: int = Field(default=6, alias="CHIRON_INTERVAL_HOURS")
     chiron_lookback_hours: int = Field(default=72, alias="CHIRON_LOOKBACK_HOURS")
     chiron_override_ttl_hours: int = Field(default=12, alias="CHIRON_OVERRIDE_TTL_HOURS")
-    chiron_min_trades_per_bucket: int = Field(default=8, alias="CHIRON_MIN_TRADES_PER_BUCKET")
-    chiron_min_total_trades: int = Field(default=16, alias="CHIRON_MIN_TOTAL_TRADES")
+    chiron_min_trades_per_bucket: int = Field(default=15, alias="CHIRON_MIN_TRADES_PER_BUCKET")
+    chiron_min_total_trades: int = Field(default=30, alias="CHIRON_MIN_TOTAL_TRADES")
     chiron_param_cooldown_hours: int = Field(default=24, alias="CHIRON_PARAM_COOLDOWN_HOURS")
     chiron_max_proposals_per_run: int = Field(default=6, alias="CHIRON_MAX_PROPOSALS_PER_RUN")
-    chiron_auto_apply_low_risk: bool = Field(default=True, alias="CHIRON_AUTO_APPLY_LOW_RISK")
+    chiron_auto_apply_low_risk: bool = Field(default=False, alias="CHIRON_AUTO_APPLY_LOW_RISK")
+    chiron_require_consecutive_runs: int = Field(default=2, alias="CHIRON_REQUIRE_CONSECUTIVE_RUNS")
     chiron_promotion_enabled: bool = Field(default=True, alias="CHIRON_PROMOTION_ENABLED")
     chiron_promotion_file_path: str = Field(default="config/chiron_promotions.json", alias="CHIRON_PROMOTION_FILE_PATH")
     chiron_promotion_min_occurrences: int = Field(default=3, alias="CHIRON_PROMOTION_MIN_OCCURRENCES")
@@ -97,7 +98,6 @@ class Settings(BaseSettings):
     # ── Context Agent ────────────────────────────────────────────────────────
     context_agent_enabled: bool = Field(default=True, alias="CONTEXT_AGENT_ENABLED")
     context_cache_ttl: int = Field(default=900, alias="CONTEXT_CACHE_TTL")
-    llm_macro_enabled: bool = Field(default=False, alias="LLM_MACRO_ENABLED")
 
     # ── Bayesian ────────────────────────────────────────────────────────────
     # Calibrated thresholds — each must be REACHABLE given priors 0.48-0.62.
@@ -191,11 +191,17 @@ class Settings(BaseSettings):
     swarm_weight: float = Field(default=0.0, alias="SWARM_WEIGHT")
     swarm_veto_honored: bool = Field(default=True, alias="SWARM_VETO_HONORED")
     swarm_min_score: float = Field(default=60.0, alias="SWARM_MIN_SCORE")
+    swarm_min_posterior: float = Field(default=0.55, alias="SWARM_MIN_POSTERIOR")
+    swarm_max_per_cycle: int = Field(default=3, alias="SWARM_MAX_PER_CYCLE")
+    swarm_task_timeout_ms: int = Field(default=8000, alias="SWARM_TASK_TIMEOUT_MS")
     swarm_max_run_usd: float = Field(default=0.50, alias="SWARM_MAX_RUN_USD")
     swarm_timeout_seconds: int = Field(default=30, alias="SWARM_TIMEOUT_SECONDS")
     memory_dir: str = Field(default="data/memory", alias="MEMORY_DIR")
     sessions_db_path: str = Field(default="data/sessions.db", alias="SESSIONS_DB_PATH")
     chiron_skill_writer: bool = Field(default=False, alias="CHIRON_SKILL_WRITER")
+    shadow_engines_enabled: bool = Field(default=False, alias="SHADOW_ENGINES_ENABLED")
+    carry_min_apr: float = Field(default=0.20, alias="CARRY_MIN_APR")
+    regime_oracle_version: str = Field(default="v1", alias="REGIME_ORACLE_VERSION")
 
     # ── Timing ──────────────────────────────────────────────────────────────
     cycle_interval_seconds: int = Field(default=30, alias="SWARM_CYCLE_INTERVAL_SECONDS")

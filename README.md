@@ -29,6 +29,7 @@
 13. [Self-Evolving Workflow](#self-evolving-workflow)
 14. [Deployment & Remote Control](#deployment--remote-control)
 15. [Changelog](#changelog)
+16. [Agent Roles](./docs/Agent-Roles.md)
 
 ---
 

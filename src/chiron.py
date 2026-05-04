@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import subprocess
 import time
@@ -53,11 +54,12 @@ class ChironCoach:
         interval_hours: int = 6,
         lookback_hours: int = 72,
         override_ttl_hours: int = 12,
-        min_trades_per_bucket: int = 8,
-        min_total_trades: int = 16,
+        min_trades_per_bucket: int = 15,
+        min_total_trades: int = 30,
         param_cooldown_hours: int = 24,
         max_proposals_per_run: int = 6,
         auto_apply_low_risk: bool = True,
+        require_consecutive_runs: int = 2,
         promotion_enabled: bool = True,
         promotion_file_path: str = "config/chiron_promotions.json",
         promotion_min_occurrences: int = 3,
@@ -88,6 +90,7 @@ class ChironCoach:
         self.param_cooldown_hours = max(1, int(param_cooldown_hours))
         self.max_proposals_per_run = max(1, int(max_proposals_per_run))
         self.auto_apply_low_risk = auto_apply_low_risk
+        self.require_consecutive_runs = max(1, int(require_consecutive_runs))
         self.promotion_enabled = promotion_enabled
         self.promotion_min_occurrences = max(2, int(promotion_min_occurrences))
         self.promotion_lookback_runs = max(
@@ -529,8 +532,45 @@ class ChironCoach:
                     )
                 )
 
+        for proposal in proposals:
+            if proposal.kind in {"bayesian_threshold", "min_score", "regime_weight_mult"}:
+                proposal.action = "suggest"
+                continue
+
+            if proposal.kind in {"setup_size_mult", "setup_pause"}:
+                trades = int(proposal.evidence.get("trades", 0) or 0)
+                smoothed_wr = _safe_float(proposal.evidence.get("smoothed_win_rate"), 0.5)
+                wins = int(round(smoothed_wr * trades))
+                ci_ok = self._credible_interval_excludes_50pct(wins=wins, n=trades)
+                seen_prev = self._proposal_seen_in_previous_run(proposal.key)
+                needs_prev = self.require_consecutive_runs <= 1 or seen_prev
+                proposal.action = (
+                    "auto_apply"
+                    if self.auto_apply_low_risk and ci_ok and needs_prev
+                    else "suggest"
+                )
+
         proposals.sort(key=_proposal_sort_key)
         return proposals[: self.max_proposals_per_run]
+
+    def _credible_interval_excludes_50pct(self, wins: int, n: int, alpha: float = 0.10) -> bool:
+        if n <= 0:
+            return False
+        z = 1.6448536269514722 if abs(alpha - 0.10) < 1e-6 else 1.959963984540054
+        phat = wins / n
+        denom = 1.0 + (z**2 / n)
+        center = (phat + (z**2 / (2 * n))) / denom
+        margin = (z * math.sqrt((phat * (1 - phat) / n) + (z**2 / (4 * n**2)))) / denom
+        lo = center - margin
+        hi = center + margin
+        return hi < 0.50 or lo > 0.50
+
+    def _proposal_seen_in_previous_run(self, proposal_key: str) -> bool:
+        prev = self._last_run.get("proposals", []) if isinstance(self._last_run, dict) else []
+        for row in prev:
+            if isinstance(row, dict) and row.get("key") == proposal_key:
+                return True
+        return False
 
     def select_applied_overrides(self, proposals: list[ChironProposal]) -> dict:
         now = int(time.time())

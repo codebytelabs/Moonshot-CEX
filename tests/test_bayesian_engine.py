@@ -102,3 +102,50 @@ def test_high_risk_context_suppresses_posterior():
     r_low = engine.decide(low_risk)
     r_high = engine.decide(high_risk)
     assert r_high["posterior"] < r_low["posterior"]
+
+
+def test_override_raises_threshold():
+    engine = BayesianDecisionEngine(mode="normal")
+    baseline = MODE_THRESHOLDS["normal"]
+    engine.set_regime_threshold_override("normal", baseline + 0.15)
+    assert engine.get_regime_threshold_override("normal") == pytest.approx(baseline + 0.15)
+    assert engine._thresholds["normal"] == pytest.approx(baseline + 0.15)
+
+
+def test_override_never_lowers_threshold():
+    engine = BayesianDecisionEngine(mode="normal")
+    baseline = MODE_THRESHOLDS["normal"]
+    engine.set_regime_threshold_override("normal", baseline - 0.05)
+    assert engine._thresholds["normal"] == pytest.approx(baseline)
+
+
+def test_clear_override_restores_baseline():
+    engine = BayesianDecisionEngine(mode="normal")
+    baseline = MODE_THRESHOLDS["normal"]
+    engine.set_regime_threshold_override("normal", baseline + 0.10)
+    engine.clear_regime_threshold_override("normal")
+    assert engine.get_regime_threshold_override("normal") is None
+    assert engine._thresholds["normal"] == pytest.approx(baseline)
+
+
+def test_clear_all_overrides_restores_all():
+    engine = BayesianDecisionEngine(mode="normal")
+    engine.set_regime_threshold_override("normal", MODE_THRESHOLDS["normal"] + 0.10)
+    engine.set_regime_threshold_override("volatile", MODE_THRESHOLDS["volatile"] + 0.10)
+    engine.clear_regime_threshold_override()
+    assert engine.get_regime_threshold_override("normal") is None
+    assert engine.get_regime_threshold_override("volatile") is None
+    assert engine._thresholds["normal"] == pytest.approx(MODE_THRESHOLDS["normal"])
+    assert engine._thresholds["volatile"] == pytest.approx(MODE_THRESHOLDS["volatile"])
+
+
+def test_invalid_mode_raises():
+    engine = BayesianDecisionEngine(mode="normal")
+    with pytest.raises(ValueError):
+        engine.set_regime_threshold_override("invalid-mode", 0.9)
+
+
+def test_invalid_value_raises():
+    engine = BayesianDecisionEngine(mode="normal")
+    with pytest.raises(ValueError):
+        engine.set_regime_threshold_override("normal", 1.5)

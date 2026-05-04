@@ -14,4 +14,9 @@ node_modules/
 .hypothesis/
 ml_models/
 data/
+!data/
+!data/historical/
+!data/historical/.gitignore
+!data/historical/meta/
+!data/historical/meta/.gitkeep
 reports/

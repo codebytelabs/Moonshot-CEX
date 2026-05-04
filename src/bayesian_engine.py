@@ -63,6 +63,30 @@ class BayesianDecisionEngine:
         if mode in MODE_THRESHOLDS:
             self.mode = mode
 
+    def set_regime_threshold_override(self, mode: str, value: float) -> None:
+        if mode not in MODE_THRESHOLDS:
+            raise ValueError(f"Unknown mode: {mode}")
+        if not 0.0 <= value <= 1.0:
+            raise ValueError(f"Threshold must be in [0,1], got {value}")
+        if not hasattr(self, "_regime_overrides"):
+            self._regime_overrides: dict[str, float] = {}
+        self._regime_overrides[mode] = float(value)
+        self._thresholds[mode] = max(MODE_THRESHOLDS[mode], float(value))
+
+    def clear_regime_threshold_override(self, mode: str | None = None) -> None:
+        if not hasattr(self, "_regime_overrides"):
+            self._regime_overrides = {}
+        if mode is None:
+            self._regime_overrides.clear()
+            for m, v in MODE_THRESHOLDS.items():
+                self._thresholds[m] = v
+        else:
+            self._regime_overrides.pop(mode, None)
+            self._thresholds[mode] = MODE_THRESHOLDS[mode]
+
+    def get_regime_threshold_override(self, mode: str) -> float | None:
+        return getattr(self, "_regime_overrides", {}).get(mode)
+
     def decide(self, setup: dict, swarm_advice: "SwarmAdvice | None" = None, swarm_weight: float = 0.0) -> dict:
         """
         Make a trade decision for a single setup.

@@ -148,13 +148,16 @@ class SwarmEngine:
             max_run_usd=min(budget_usd, 0.30),
         )
 
+        effective_timeout = max(500, int(getattr(task, "timeout_ms", 8000))) / 1000.0
         try:
-            async with asyncio.timeout(agent_spec.timeout_seconds):
-                result = await loop.run(
+            result = await asyncio.wait_for(
+                loop.run(
                     prompt=prompt,
                     tool_names=agent_spec.tools if agent_spec.tools else None,
                     skill_hints=skill_hints,
-                )
-                return result.final_text, result.cost_usd
+                ),
+                timeout=effective_timeout,
+            )
+            return result.final_text, result.cost_usd
         except asyncio.TimeoutError:
-            return f"[Task '{task.id}' timed out after {agent_spec.timeout_seconds}s]", 0.0
+            return f'{{"verdict":"skip","reason":"timeout","task":"{task.id}"}}', 0.0
