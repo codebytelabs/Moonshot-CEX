@@ -55,7 +55,14 @@ echo "── Services ──"
 printf "  Bot:      "; systemctl is-active moonshot-bot.service 2>/dev/null || echo "not found"
 printf "  Frontend: "; systemctl is-active moonshot-frontend.service 2>/dev/null || echo "not found"
 printf "  Nginx:    "; systemctl is-active nginx 2>/dev/null || echo "not found"
-printf "  MongoDB:  "; systemctl is-active mongod 2>/dev/null || echo "not found"
+printf "  MongoDB:  "
+if sudo docker ps --filter name=moonshot-mongo --format '{{.Status}}' 2>/dev/null | grep -q '^Up'; then
+  echo "active (docker)"
+elif systemctl is-active mongod >/dev/null 2>&1; then
+  echo "active (systemd)"
+else
+  echo "down"
+fi
 printf "  Redis:    "; systemctl is-active redis-server 2>/dev/null || echo "not found"
 
 echo ""
