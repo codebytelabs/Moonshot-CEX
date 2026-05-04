@@ -130,6 +130,10 @@ class Settings(BaseSettings):
 
     # ── Exit Rules ──────────────────────────────────────────────────────────
     stop_loss_pct: float = Field(default=-6.0, alias="STOP_LOSS_PCT")
+    # Floor for strategy-emitted dynamic stop losses. Strategies that compute
+    # SL from ATR can produce values like -0.7% in low-volatility chop, which
+    # gets killed by normal noise. This caps how tight a strategy SL can go.
+    min_strategy_stop_loss_pct: float = Field(default=-2.0, alias="MIN_STRATEGY_STOP_LOSS_PCT")
     trailing_stop_activate_pct: float = Field(default=5.0, alias="TRAILING_STOP_ACTIVATE_PCT")
     trailing_stop_distance_pct: float = Field(default=4.0, alias="TRAILING_STOP_DISTANCE_PCT")
     tier1_r_multiple: float = Field(default=2.0, alias="TIER1_R_MULTIPLE")

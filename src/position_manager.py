@@ -14,6 +14,9 @@ from .execution_core import (
     PositionAlreadyClosedError,
 )
 from .metrics import active_positions
+from .config import Settings as _PMSettings
+
+_pm_cfg = _PMSettings()
 
 
 class Position:
@@ -457,6 +460,29 @@ class PositionManager:
             logger.warning(f"[PM] Skipping {symbol}: invalid price {price}")
             return None
 
+        # Enforce minimum SL distance — strategies (esp. ATR-based) can emit
+        # too-tight stops in low-vol chop, which produces -0.7% SLs that get
+        # killed by normal noise. This widens the exchange SL to the floor too.
+        _min_sl_pct = float(getattr(_pm_cfg, "min_strategy_stop_loss_pct", -2.0))
+        if _min_sl_pct < 0 and price > 0:
+            _min_dist = price * abs(_min_sl_pct) / 100.0
+            if direction == "long":
+                _floor_sl = price - _min_dist
+                if stop_loss > _floor_sl:
+                    logger.info(
+                        f"[PM] {symbol} entry SL widened {stop_loss:.6f}→{_floor_sl:.6f} "
+                        f"({_min_sl_pct:.2f}% floor)"
+                    )
+                    stop_loss = _floor_sl
+            else:
+                _floor_sl = price + _min_dist
+                if stop_loss < _floor_sl:
+                    logger.info(
+                        f"[PM] {symbol} entry SL widened {stop_loss:.6f}→{_floor_sl:.6f} "
+                        f"({_min_sl_pct:.2f}% floor)"
+                    )
+                    stop_loss = _floor_sl
+
         if direction == "long":
             risk_per_unit = price - stop_loss
             take_profit_1 = price + tier1_r * risk_per_unit
@@ -830,6 +856,18 @@ class PositionManager:
         if _sep:
             _s_sl = float(_sep.get("stop_loss_pct", 0))
             if _s_sl < 0:
+                # Floor: never let strategy-emitted SL be tighter than the
+                # configured minimum. Strategies that derive SL from ATR can
+                # produce ridiculously tight stops in low-vol chop.
+                _min_floor = float(getattr(_pm_cfg, "min_strategy_stop_loss_pct", -2.0))
+                if _s_sl > _min_floor:  # e.g. -0.79 > -2.0 → too tight
+                    if not getattr(pos, "_sl_floored_logged", False):
+                        logger.info(
+                            f"[PM] {pos.symbol} strategy SL {_s_sl:.2f}% floored to "
+                            f"{_min_floor:.2f}% (MIN_STRATEGY_STOP_LOSS_PCT)"
+                        )
+                        pos._sl_floored_logged = True
+                    _s_sl = _min_floor
                 sl_pct = _s_sl
             _s_trail_act = float(_sep.get("trail_activate_pct", 0))
             if _s_trail_act > 0:
