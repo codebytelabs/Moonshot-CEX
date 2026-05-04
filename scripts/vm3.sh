@@ -339,7 +339,8 @@ Type=simple
 User=ubuntu
 WorkingDirectory=${BOT_DIR}/frontend
 Environment=NODE_ENV=production
-ExecStart=/usr/bin/node server.js
+Environment=PORT=3001
+ExecStart=${BOT_DIR}/frontend/node_modules/.bin/next start --port 3001
 Restart=always
 RestartSec=10
 StandardOutput=append:${BOT_DIR}/logs/frontend.log
