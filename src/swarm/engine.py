@@ -94,13 +94,38 @@ class SwarmEngine:
         last_task = preset.tasks[-1]
         final_text = task_outputs.get(last_task.id, "")
 
-        advice = SwarmAdvice.from_text(
-            text=final_text,
-            preset=preset.name,
-            run_id=run_id,
-            cost_usd=total_cost,
-            latency_ms=latency_ms,
+        # Fail-open: if every task failed (e.g. OpenRouter 402, total network
+        # outage, all tasks errored), don't let the swarm block trades. Return
+        # a neutral "proceed" advice so the underlying Bayesian gate decides.
+        all_failed = task_outputs and all(
+            v.startswith("[Task failed:") or not v.strip()
+            for v in task_outputs.values()
         )
+        last_failed = final_text.startswith("[Task failed:") or not final_text.strip()
+        if all_failed or last_failed:
+            logger.warning(
+                f"[swarm] All tasks failed for preset='{preset.name}' run_id={run_id} "
+                f"— returning neutral advice (fail-open)"
+            )
+            advice = SwarmAdvice.neutral(preset=preset.name, run_id=run_id)
+            advice = SwarmAdvice(
+                preset=advice.preset, run_id=advice.run_id,
+                verdict=advice.verdict, confidence_adjust=advice.confidence_adjust,
+                conviction=advice.conviction,
+                thesis_long="Swarm API unavailable — bypassing.",
+                thesis_short="Swarm API unavailable — bypassing.",
+                risk_gates_triggered=["swarm_api_unavailable"],
+                monitor_keys=advice.monitor_keys,
+                cost_usd=total_cost, latency_ms=latency_ms,
+            )
+        else:
+            advice = SwarmAdvice.from_text(
+                text=final_text,
+                preset=preset.name,
+                run_id=run_id,
+                cost_usd=total_cost,
+                latency_ms=latency_ms,
+            )
 
         logger.info(
             f"[swarm] Done preset='{preset.name}' run_id={run_id} "
