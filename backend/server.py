@@ -1629,9 +1629,6 @@ async def _run_cycle():
             if _uses_exchange_account_state():
                 size_usd = min(size_usd, available_cash_usd * 0.92)
 
-        # [DEBUG-ENTRY-TRACE] Confirm we reach gates section
-        logger.info(f"[EntryTrace] {symbol} reached gates section size_usd=${size_usd:.0f} dir={_direction}")
-
         # ── Exchange-level duplicate guard ─────────────────────────────────
         # Even if crash recovery missed this position (transient API), block
         # re-entry if the exchange still has it open. Prevents BTR 3× bug.
@@ -1697,6 +1694,10 @@ async def _run_cycle():
         _direction = setup.get("direction", "long")
         if _direction == "short":
             trace["steps"].append(f"skip_short_disabled:{symbol}")
+            logger.info(
+                f"[Swarm] {symbol} skipped: short signals disabled (v7.2 — "
+                f"0% WR across 17 short trades). setup_type={setup.get('setup_type','?')}"
+            )
             continue
 
         # ── BTC Graduated Sizing Gate (v7.4) ──────────────────────────────
