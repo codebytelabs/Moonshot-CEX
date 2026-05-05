@@ -14,8 +14,11 @@ This script identifies and (with --apply) removes those phantom trades from
 the `trades` collection so analytics dashboards show truth.
 
 Detection criteria (all must match):
-  1. close_reason ends with "_force_ghost"  (force-ghost path)
-  2. abs(pnl_pct) > 100  (impossible PnL% from stale entry vs current)
+  1. close_reason ends with "_force_ghost"  (force-ghost path — bot couldn't
+     reconcile with exchange, so this trade is by definition not a real bot trade)
+  2. setup_type in ("synced_holding", "exchange_holding")  (was an adopted orphan)
+  3. abs(pnl_usd) > 100  (only target the high-magnitude phantom losses;
+     skip small ones that may be real exit-failure cases)
 
 Default mode: DRY RUN. Pass --apply to actually delete.
 
@@ -46,7 +49,8 @@ except ImportError:
 GHOST_FILTER: dict[str, Any] = {
     "$and": [
         {"close_reason": {"$regex": "_force_ghost$"}},
-        {"$or": [{"pnl_pct": {"$gt": 100}}, {"pnl_pct": {"$lt": -100}}]},
+        {"setup_type": {"$in": ["synced_holding", "exchange_holding"]}},
+        {"$or": [{"pnl_usd": {"$gt": 100}}, {"pnl_usd": {"$lt": -100}}]},
     ]
 }
 
