@@ -1354,13 +1354,37 @@ class PositionManager:
                     _rec_fees,
                     _from_fills,
                 ) = await self._reconcile_exit_from_fills(pos, _fallback)
+                # v8.2.2 GHOST PnL FIX: When fills reconciliation fails (exchange
+                # has no matching sell fills), the old code stored _rec_pnl which
+                # was computed against pos.entry_price. For adopted orphan positions
+                # (synced_holding), entry_price is synthetic (market price at adoption
+                # time, not user's actual entry) — this produced phantom -$2249 DEGEN
+                # ghost trades. Truth: if no fills, we only know realized_pnl_usd
+                # from prior partial exits. Zero out the unrealized guess.
+                _is_orphan = pos.setup_type in ("synced_holding", "exchange_holding")
                 if _from_fills:
                     pos.total_fees_usd += _rec_fees
                     pos.realized_pnl_usd = _rec_pnl
+                    _final_pnl = _rec_pnl
                     logger.info(
                         f"[PM] Force-ghost reconciled {pos.symbol}: exit≈${_rec_exit:.6f} "
                         f"PnL=${_rec_pnl:+.2f}"
                     )
+                else:
+                    # No fills matched. Use only real realized PnL from partial exits.
+                    # Never fabricate from stale entry × current price.
+                    _final_pnl = pos.realized_pnl_usd
+                    if _is_orphan:
+                        logger.warning(
+                            f"[PM] Force-ghost {pos.symbol}: ORPHAN + no fills — "
+                            f"recording pnl_usd=${_final_pnl:+.2f} (realized only). "
+                            f"Refusing to fabricate PnL from synthetic entry_price=${pos.entry_price}."
+                        )
+                    else:
+                        logger.warning(
+                            f"[PM] Force-ghost {pos.symbol}: no fills matched — "
+                            f"recording pnl_usd=${_final_pnl:+.2f} (realized only, no unrealized guess)."
+                        )
                 pos.status = "closed"
                 pos.closed_at = int(time.time())
                 pos.close_reason = f"{reason}_force_ghost"
@@ -1368,8 +1392,8 @@ class PositionManager:
                 self._symbol_cooldowns[pos.symbol] = cooldown_until
                 closed = pos.to_dict()
                 closed["exit_price"] = _rec_exit
-                closed["pnl_pct"] = round(pos.current_pnl_pct(_rec_exit), 2)
-                closed["pnl_usd"] = round(_rec_pnl, 4)
+                closed["pnl_pct"] = round(pos.current_pnl_pct(_rec_exit), 2) if _from_fills else 0.0
+                closed["pnl_usd"] = round(_final_pnl, 4)
                 self._closed_history.append(closed)
                 if len(self._closed_history) > 200:
                     self._closed_history = self._closed_history[-200:]
