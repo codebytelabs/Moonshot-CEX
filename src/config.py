@@ -115,6 +115,10 @@ class Settings(BaseSettings):
     max_drawdown_pct: float = Field(default=0.15, alias="MAX_DRAWDOWN_PCT")
     daily_loss_limit_pct: float = Field(default=0.05, alias="DAILY_LOSS_LIMIT_PCT")
     max_daily_trades: int = Field(default=999, alias="MAX_DAILY_TRADES")
+    # Whether to adopt exchange positions the bot didn't open. DEFAULT FALSE — adopting
+    # creates phantom -$2249 ghost-close losses (DEGEN bug, $22K of accounting noise).
+    # If you have manual positions, close them yourself; bot manages only what bot opens.
+    adopt_orphan_positions: bool = Field(default=False, alias="ADOPT_ORPHAN_POSITIONS")
     consecutive_loss_threshold: int = Field(default=3, alias="CONSECUTIVE_LOSS_THRESHOLD")
     consecutive_loss_pause_minutes: int = Field(default=30, alias="CONSECUTIVE_LOSS_PAUSE_MINUTES")
     # DEPRECATED: initial_equity_usd is ignored at runtime.

@@ -2567,10 +2567,30 @@ async def _sweep_orphan_algo_orders_and_positions():
                             f"[OrphanSweep] Ghost-close error for {pos.symbol}: {ge}"
                         )
 
-        # Step 4: Adopt untracked exchange positions into PM for SL/TP/trailing protection
-        # Without this, positions opened by the bot but lost during restart (or exchange-
-        # side SL fills that partially closed) sit on exchange with ZERO exit management.
-        if _position_manager:
+        # Step 4: Adopt untracked exchange positions into PM for SL/TP/trailing protection.
+        # Disabled by default (ADOPT_ORPHAN_POSITIONS=false) — adopting exchange positions
+        # the bot didn't open creates phantom ghost-close losses when reconciliation fails
+        # (DEGEN bug: $22K of -$2249 phantom trades from 10 ghost-closes against a stale
+        # entry price). If you have manual positions, close them yourself; bot manages
+        # only what bot opens.
+        if _position_manager and not bool(getattr(cfg, "adopt_orphan_positions", False)):
+            tracked_now = {
+                p.symbol for p in _position_manager._positions.values() if p.status == "open"
+            }
+            untracked = [
+                fp.get("symbol", "")
+                for fp in raw_positions
+                if abs(float(fp.get("contracts", 0))) > 0
+                and fp.get("symbol", "") not in tracked_now
+            ]
+            if untracked:
+                logger.warning(
+                    f"[OrphanSweep] {len(untracked)} untracked exchange positions detected "
+                    f"(adoption disabled): {untracked}. Close them manually or set "
+                    f"ADOPT_ORPHAN_POSITIONS=true to let the bot manage them."
+                )
+
+        if _position_manager and bool(getattr(cfg, "adopt_orphan_positions", False)):
             tracked_symbols = {
                 p.symbol
                 for p in _position_manager._positions.values()
