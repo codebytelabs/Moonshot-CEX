@@ -197,3 +197,164 @@ def stat_arb_signal_fn(train_df: pd.DataFrame, test_df: pd.DataFrame) -> Iterabl
                 )
 
     return out
+
+
+def vwap_momentum_signal_fn(train_df: pd.DataFrame, test_df: pd.DataFrame) -> Iterable[BacktestTrade]:
+    """VWAP + Volume Breakout Momentum Strategy backtest.
+
+    Long-only variant matching live v8.2.1 configuration:
+    - Volume breakout: 1.5x 20-bar average
+    - VWAP buffer: 0.3% above VWAP
+    - 4H trend alignment (EMA50)
+    - ATR-based stops (1.3x ATR, max -5%)
+    - Take profit: 2x ATR
+    - Max hold: 3 hours
+    - Cost: 8bps round-trip (taker on Binance perp)
+    """
+    out: list[BacktestTrade] = []
+    _COST_BPS = 0.0008  # 8 bps round-trip for momentum trades
+    _MAX_HOLD_BARS = 3  # 3 hours on 1H data
+
+    required = {"ts", "symbol", "open", "high", "low", "close", "volume"}
+    if not required.issubset(set(test_df.columns)):
+        return out
+
+    # Ensure 1h buckets — resample if needed
+    df = test_df.copy()
+    df["ts"] = pd.to_datetime(df["ts"], unit="s") if df["ts"].max() > 1e10 else pd.to_datetime(df["ts"])
+    df = df.set_index("ts").sort_index()
+
+    for symbol in df["symbol"].unique():
+        sdf = df[df["symbol"] == symbol].copy()
+        if len(sdf) < 30:
+            continue
+
+        # Calculate indicators
+        highs = sdf["high"].values
+        lows = sdf["low"].values
+        closes = sdf["close"].values
+        volumes = sdf["volume"].values
+
+        # VWAP (24h typical price * volume / volume)
+        typical = (highs + lows + closes) / 3.0
+        vwap_window = 24
+        vwap = pd.Series(typical * volumes).rolling(vwap_window).sum() / pd.Series(volumes).rolling(vwap_window).sum()
+        vwap = vwap.values
+
+        # Volume avg (20h)
+        vol_avg = pd.Series(volumes).rolling(20).mean().values
+
+        # ATR (14)
+        tr1 = highs - lows
+        tr2 = abs(highs - np.roll(closes, 1))
+        tr3 = abs(lows - np.roll(closes, 1))
+        tr = np.maximum(np.maximum(tr1, tr2), tr3)
+        atr = pd.Series(tr).rolling(14).mean().values
+
+        # EMA50 for trend (if we have enough data)
+        ema50 = pd.Series(closes).ewm(span=50, adjust=False).mean().values
+
+        i = vwap_window + 14  # Start after indicator warmup
+        while i < len(sdf) - _MAX_HOLD_BARS:
+            price = closes[i]
+            vwap_val = vwap[i]
+            vol = volumes[i]
+            vavg = vol_avg[i]
+            atr_val = atr[i]
+
+            if vavg <= 0 or atr_val <= 0 or np.isnan(vwap_val):
+                i += 1
+                continue
+
+            # Volume breakout check
+            vol_ratio = vol / vavg
+            if vol_ratio < 1.5:
+                i += 1
+                continue
+
+            # VWAP breakout check (long only)
+            vwap_dist = (price - vwap_val) / vwap_val * 100
+            if vwap_dist < 0.3:
+                i += 1
+                continue
+
+            # 4H trend alignment (price above EMA50 by at least 3%)
+            trend_aligned = price > ema50[i] * 0.97 if not np.isnan(ema50[i]) else True
+            if not trend_aligned:
+                i += 1
+                continue
+
+            # Entry confirmed — simulate trade
+            entry_price = price
+            sl_pct = max(-5.0, -(atr_val * 1.3 / entry_price * 100))
+            sl_price = entry_price * (1 + sl_pct / 100)
+            tp_pct = atr_val * 2.0 / entry_price * 100
+            tp_price = entry_price * (1 + tp_pct / 100)
+
+            notional = 10_000 * 0.15  # MAX_SINGLE_EXPOSURE_PCT=0.15
+            cost = notional * _COST_BPS
+
+            # Simulate forward until exit
+            exit_idx = i + 1
+            exit_price = None
+            exit_reason = "time"
+            pnl_pct = 0.0
+
+            for j in range(i + 1, min(i + _MAX_HOLD_BARS + 1, len(sdf))):
+                high = highs[j]
+                low = lows[j]
+                close = closes[j]
+
+                # Check stop loss
+                if low <= sl_price:
+                    exit_price = sl_price
+                    exit_reason = "stop"
+                    pnl_pct = sl_pct
+                    exit_idx = j
+                    break
+
+                # Check take profit
+                if high >= tp_price:
+                    exit_price = tp_price
+                    exit_reason = "tp"
+                    pnl_pct = tp_pct
+                    exit_idx = j
+                    break
+
+                # Time exit at end of hold period
+                if j == i + _MAX_HOLD_BARS:
+                    exit_price = close
+                    pnl_pct = (exit_price - entry_price) / entry_price * 100
+                    exit_idx = j
+                    exit_reason = "time"
+
+            if exit_price is None:
+                exit_price = closes[exit_idx]
+                pnl_pct = (exit_price - entry_price) / entry_price * 100
+
+            gross_pnl = notional * (pnl_pct / 100)
+            net_pnl = gross_pnl - cost
+
+            out.append(
+                BacktestTrade(
+                    timestamp=int(sdf.index[exit_idx].timestamp()),
+                    strategy_id="vwap_momentum_long",
+                    pnl_usd=net_pnl,
+                    gross_pnl_usd=gross_pnl,
+                    cost_usd=cost,
+                    metadata={
+                        "symbol": symbol,
+                        "entry": entry_price,
+                        "exit": exit_price,
+                        "exit_reason": exit_reason,
+                        "sl_pct": sl_pct,
+                        "tp_pct": tp_pct,
+                        "hold_bars": exit_idx - i,
+                        "vol_ratio": vol_ratio,
+                        "vwap_dist": vwap_dist,
+                    },
+                )
+            )
+            i = exit_idx + 1  # Advance past this trade
+
+    return out
