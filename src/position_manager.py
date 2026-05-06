@@ -1024,16 +1024,36 @@ class PositionManager:
                     pos, current_price, momentum_reason, pos.amount
                 )
 
-        # v8.0: 3h time_exit REMOVED (was: exit losing trade at 3h hold).
-        # Live data: closed 63 positions for -$920 net, avg -$15/trade, killing
-        # many positions before trailing stop could activate. The SL handles
-        # real losers; the 6h safety cap below handles zombies. Trailing rides winners.
-        # Safety cap: even profitable positions get a hard ceiling at 2× time limit
-        # to prevent zombie positions that never trigger trailing.
-        # Live data: time_exit_max closed 8 trades for +$178 (+$22 avg) — kept.
-        if hold_h >= effective_time_exit_hours * 2:
+        # v8.2.3 PROFIT-LOCK time_exit_max:
+        # Old logic: force-close ALL positions at 2× time limit. Live 2026-05-06
+        # data showed this killed 11 profitable positions (PAXG +$42, ERA +$17,
+        # BCH +$15, XVS +$23, MORPHO +$93, ICX +$46…) at the 5h mark, capping
+        # wins at $9 avg while losses ran to $29 avg (PF 0.80, net loss).
+        # DEGEN — held >24h via accidental zombie state — proved momentum
+        # breakouts compound past 5h when given a chance.
+        #
+        # New logic — asymmetric exit:
+        #   Flat/losing (pnl < +1%): force-close at 2× (cleans dead trades).
+        #   Profitable (pnl >= +1%): exempt until 4× hard cap (trailing protects).
+        # Stop-loss + trailing-stop still always apply, so winners are never
+        # left fully unprotected.
+        _profit_lock_threshold = 1.0  # pct
+        _hard_cap_multiplier = 4.0
+        if pnl_pct < _profit_lock_threshold and hold_h >= effective_time_exit_hours * 2:
+            logger.info(
+                f"[PM] {symbol} time_exit_max (flat/losing): "
+                f"hold={hold_h:.1f}h pnl={pnl_pct:+.2f}% < +{_profit_lock_threshold}% threshold"
+            )
             return await self._execute_exit(
                 pos, current_price, "time_exit_max", pos.amount
+            )
+        if hold_h >= effective_time_exit_hours * _hard_cap_multiplier:
+            logger.info(
+                f"[PM] {symbol} time_exit_hard_cap: "
+                f"hold={hold_h:.1f}h pnl={pnl_pct:+.2f}% (hit {_hard_cap_multiplier}× cap)"
+            )
+            return await self._execute_exit(
+                pos, current_price, "time_exit_hard_cap", pos.amount
             )
 
         # Tier 1 — partial exit when price hits dynamic TP1 (or R ≥ 1.0 as fallback)
