@@ -1454,11 +1454,37 @@ class PositionManager:
                 f"sold={fill['filled_amount']:.6f} @ {fill['filled_price']:.6f} "
                 f"partial_pnl=${partial_pnl:.2f}"
             )
+            # v8.2.4 FIX: enrich return dict so downstream trade-record save
+            # and Chiron analysis can correctly attribute partial exits to their
+            # parent setup. Previously only minimal fields were returned, causing
+            # 63+ tier1/tier2 partials to be aggregated under setup_type=unknown
+            # in Chiron's analysis (always 90%+ wr by design — false positive).
+            partial_pnl_pct = (
+                ((fill["filled_price"] - pos.entry_price) / pos.entry_price * 100.0)
+                * (-1 if pos.side == "short" else 1)
+                if pos.entry_price
+                else 0.0
+            )
             return {
                 "type": "partial",
-                "reason": reason,
+                "id": pos.id,
                 "symbol": pos.symbol,
-                "pnl_usd": partial_pnl,
+                "side": pos.side,
+                "setup_type": pos.setup_type,
+                "reason": reason,
+                "close_reason": reason,
+                "entry_price": pos.entry_price,
+                "exit_price": fill["filled_price"],
+                "amount": fill["filled_amount"],
+                "amount_usd": fill["filled_amount"] * fill["filled_price"],
+                "pnl_usd": round(partial_pnl, 4),
+                "pnl_pct": round(partial_pnl_pct, 4),
+                "hold_time_hours": round(pos.hold_time_hours(), 4),
+                "opened_at": pos.opened_at,
+                "closed_at": int(time.time()),
+                "fee_usd": fill.get("fee_usd", 0.0),
+                "posterior": getattr(pos, "posterior", None),
+                "ta_score": getattr(pos, "ta_score", None),
             }
         except Exception as e:
             logger.error(f"[PM] Partial exit failed for {pos.symbol} ({reason}): {e}")

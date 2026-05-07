@@ -186,6 +186,30 @@ class ChironCoach:
                     await self.db.chiron_runs.insert_one(dict(run))
                 except Exception as exc:
                     logger.debug(f"[Chiron] run save error: {exc}")
+                # v8.2.4: also persist LLM reflection to a separate insights
+                # collection so the post-mortem learnings stay queryable and
+                # discoverable instead of being buried inside chiron_runs.
+                if reflection and isinstance(reflection, dict):
+                    try:
+                        insight_doc = {
+                            "saved_at": started_at,
+                            "current_regime": snapshot.get("current_regime"),
+                            "current_equity": snapshot.get("current_equity"),
+                            "trade_count": snapshot.get("trade_count", 0),
+                            "model": reflection.get("model"),
+                            "findings": reflection.get("findings", []),
+                            "warnings": reflection.get("warnings", []),
+                            "overall_pnl": (snapshot.get("overall") or {}).get("pnl_usd"),
+                            "overall_wr": (snapshot.get("overall") or {}).get(
+                                "smoothed_win_rate"
+                            ),
+                            "overall_pf": (snapshot.get("overall") or {}).get(
+                                "profit_factor"
+                            ),
+                        }
+                        await self.db.chiron_insights.insert_one(insight_doc)
+                    except Exception as exc:
+                        logger.debug(f"[Chiron] insight save error: {exc}")
             run["promotion"] = await self.promote()
             self._remember(run)
             return run
