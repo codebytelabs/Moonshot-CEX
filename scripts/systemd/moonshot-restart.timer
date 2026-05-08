@@ -1,0 +1,16 @@
+[Unit]
+Description=Periodic conditional restart trigger for Moonshot bot
+Documentation=See scripts/conditional_restart.sh — only restarts when zero positions and >2h idle
+
+[Timer]
+# Wait 30 min after boot before first check (let bot stabilize)
+OnBootSec=30min
+# Then check every 30 min
+OnUnitActiveSec=30min
+# Add up to 5 min jitter so multiple boxes don't all restart at the same instant
+RandomizedDelaySec=5min
+Persistent=true
+Unit=moonshot-restart.service
+
+[Install]
+WantedBy=timers.target

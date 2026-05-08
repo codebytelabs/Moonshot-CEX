@@ -4,22 +4,25 @@
 #  Usage:  ./scripts/vm3.sh <command>
 #
 #  Commands:
-#    status          Show service status + equity + positions
-#    start           Start bot + frontend + nginx
-#    stop            Stop bot + frontend
-#    restart         Restart bot + frontend + nginx
-#    logs            Tail live bot logs (Ctrl+C to exit)
-#    errors          Show last 50 error log lines
-#    deploy          Git pull latest code + rebuild frontend + restart
-#    ssh             Open interactive SSH session
-#    health          Quick health check (API + equity + intelligence)
-#    sync-env        Copy local .env to VM3 and restart bot
-#    pull-brain      Pull learned parameters and swarm memory from VM3 to local
-#    tunnel          Show current Cloudflare tunnel HTTPS URL
-#    tunnel-restart  Restart tunnel (URL will change)
-#    swarm-status    Show swarm intelligence layer status
-#    swarm-run       Trigger a preset run on VM3 (requires --preset NAME)
-#    migrate-db      Initialize SQLite FTS5 session DB on VM3
+#    status               Show service status + equity + positions
+#    start                Start bot + frontend + nginx
+#    stop                 Stop bot + frontend
+#    restart              Restart bot + frontend + nginx
+#    logs                 Tail live bot logs (Ctrl+C to exit)
+#    errors               Show last 50 error log lines
+#    deploy               Git pull latest code + rebuild frontend + restart
+#    ssh                  Open interactive SSH session
+#    health               Quick health check (API + equity + intelligence)
+#    sync-env             Copy local .env to VM3 and restart bot
+#    pull-brain           Pull learned parameters and swarm memory from VM3 to local
+#    tunnel               Show current Cloudflare tunnel HTTPS URL
+#    tunnel-restart       Restart tunnel (URL will change)
+#    swarm-status         Show swarm intelligence layer status
+#    swarm-run            Trigger a preset run on VM3 (requires --preset NAME)
+#    migrate-db           Initialize SQLite FTS5 session DB on VM3
+#    setup-restart-timer  Install systemd timer for conditional restart (0 positions + >2h idle)
+#    restart-timer-status Show conditional-restart timer status + recent runs
+#    restart-timer-test   Dry-run conditional_restart.sh (logs reasons, won't restart unless safe)
 # ─────────────────────────────────────────────────────────────
 
 set -euo pipefail
@@ -418,6 +421,59 @@ cmd_pull_brain() {
   green "✅ Brain sync complete! You can now review changes locally."
 }
 
+cmd_setup_restart_timer() {
+  bold "Installing conditional-restart timer on VM3..."
+  SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+  REPO_ROOT="$(dirname "$SCRIPT_DIR")"
+
+  cyan "1/4  Copying conditional_restart.sh to VM3..."
+  scp -i "$SSH_KEY" "$REPO_ROOT/scripts/conditional_restart.sh" "$VM_USER@$VM_IP:$BOT_DIR/scripts/conditional_restart.sh"
+  remote "chmod +x $BOT_DIR/scripts/conditional_restart.sh"
+
+  cyan "2/4  Copying systemd unit files..."
+  scp -i "$SSH_KEY" "$REPO_ROOT/scripts/systemd/moonshot-restart.service" "$VM_USER@$VM_IP:/tmp/moonshot-restart.service"
+  scp -i "$SSH_KEY" "$REPO_ROOT/scripts/systemd/moonshot-restart.timer" "$VM_USER@$VM_IP:/tmp/moonshot-restart.timer"
+
+  cyan "3/4  Installing units into /etc/systemd/system..."
+  remote "
+    sudo mv /tmp/moonshot-restart.service /etc/systemd/system/moonshot-restart.service
+    sudo mv /tmp/moonshot-restart.timer /etc/systemd/system/moonshot-restart.timer
+    sudo chown root:root /etc/systemd/system/moonshot-restart.{service,timer}
+    sudo chmod 644 /etc/systemd/system/moonshot-restart.{service,timer}
+    sudo systemctl daemon-reload
+  "
+
+  cyan "4/4  Enabling timer..."
+  remote "
+    sudo systemctl enable --now moonshot-restart.timer
+    sleep 1
+    systemctl is-enabled moonshot-restart.timer
+    systemctl is-active moonshot-restart.timer
+  "
+  green "✅ Conditional-restart timer installed and active"
+  cyan "Next checks every 30 min. Inspect with: ./scripts/vm3.sh restart-timer-status"
+}
+
+cmd_restart_timer_status() {
+  bold "Conditional-restart timer status:"
+  $SSH_CMD 'bash -s' <<REMOTE_EOF
+echo "── Timer ──"
+systemctl status moonshot-restart.timer --no-pager 2>/dev/null | head -10 || echo "Timer not installed."
+echo ""
+echo "── Next scheduled run ──"
+systemctl list-timers moonshot-restart.timer --no-pager 2>/dev/null | head -3
+echo ""
+echo "── Last 20 conditional-restart log lines ──"
+journalctl -t moonshot-restart -n 20 --no-pager 2>/dev/null || echo "No logs yet (timer may not have fired)."
+REMOTE_EOF
+}
+
+cmd_restart_timer_test() {
+  bold "Dry-running conditional_restart.sh on VM3..."
+  cyan "(Will only restart if 0 positions AND >2h idle AND uptime >4h)"
+  remote "sudo $BOT_DIR/scripts/conditional_restart.sh"
+}
+
 # ── Main ─────────────────────────────────────────────────────
 
 case "${1:-}" in
@@ -439,6 +495,9 @@ case "${1:-}" in
   migrate-db)      cmd_migrate_db ;;
   setup-services)  cmd_setup_services ;;
   setup-nginx)     cmd_setup_nginx ;;
+  setup-restart-timer)  cmd_setup_restart_timer ;;
+  restart-timer-status) cmd_restart_timer_status ;;
+  restart-timer-test)   cmd_restart_timer_test ;;
   *)
     bold "Moonshot-CEX VM3 Remote Control"
     echo ""
@@ -463,9 +522,14 @@ case "${1:-}" in
     echo "  swarm-run       Run a swarm preset on VM3 (optional: --preset NAME)"
     echo ""
     echo "Setup (run once on a fresh VM3):"
-    echo "  setup-services  Write moonshot-bot and moonshot-frontend systemd units"
-    echo "  setup-nginx     Configure nginx reverse proxy"
-    echo "  migrate-db      Initialize runtime directories and SQLite DBs"
+    echo "  setup-services       Write moonshot-bot and moonshot-frontend systemd units"
+    echo "  setup-nginx          Configure nginx reverse proxy"
+    echo "  migrate-db           Initialize runtime directories and SQLite DBs"
+    echo "  setup-restart-timer  Install conditional restart timer (0 positions + >2h idle)"
+    echo ""
+    echo "Restart timer:"
+    echo "  restart-timer-status Show timer status + recent restart-trigger logs"
+    echo "  restart-timer-test   Dry-run conditional_restart.sh on VM3"
     echo ""
     echo "Tunnel:"
     echo "  tunnel          Show current Cloudflare tunnel HTTPS URL"

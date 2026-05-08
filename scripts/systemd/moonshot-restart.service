@@ -1,0 +1,12 @@
+[Unit]
+Description=Conditional restart for Moonshot bot (zero-position safe)
+After=moonshot-bot.service docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/home/ubuntu/moonshot-cex
+ExecStart=/home/ubuntu/moonshot-cex/scripts/conditional_restart.sh
+StandardOutput=journal
+StandardError=journal
