@@ -351,8 +351,17 @@ class FuturesExchangeConnector(ExchangeConnector):
         if name not in EXCHANGE_MAP:
             raise ValueError(f"Unsupported exchange: {name}")
 
+        # Determine whether this is a testnet/sandbox connection.
+        # Explicit `sandbox=True` always wins. Otherwise infer from the URL —
+        # any URL containing "testnet" is treated as a testnet endpoint, while
+        # the live mainnet URL (https://fapi.binance.com) drives a real-money
+        # connector. This is what unblocks EXCHANGE_MODE=live for futures.
+        _is_testnet = bool(sandbox) or (
+            futures_url is not None and "testnet" in (futures_url or "").lower()
+        )
+
         self.name = name
-        self.demo_mode = futures_url is not None or sandbox
+        self.demo_mode = _is_testnet
         self._default_leverage = default_leverage
         self._margin_type = margin_type.upper()  # ISOLATED or CROSSED
         self._leverage_cache: dict[str, int] = {}  # symbol → leverage set
@@ -373,10 +382,10 @@ class FuturesExchangeConnector(ExchangeConnector):
 
         self.exchange: ccxt_async.Exchange = EXCHANGE_MAP[name](opts)
 
-        # Use CCXT's native sandbox mode — it correctly maps every endpoint
-        # type (fapi, sapi, public, private, dapi, etc.) to proper testnet URLs.
-        # Manual URL overrides break endpoints that use different path prefixes.
-        if futures_url or sandbox:
+        # Use CCXT's native sandbox mode for testnet — it correctly maps every
+        # endpoint type (fapi, sapi, public, private, dapi, etc.) to testnet URLs.
+        # For live mainnet we leave CCXT defaults untouched.
+        if _is_testnet:
             if name == "binance":
                 self.exchange.set_sandbox_mode(True)
                 self.exchange.options.setdefault("crossMarginPairsData", [])
@@ -385,6 +394,8 @@ class FuturesExchangeConnector(ExchangeConnector):
                 self.exchange.options["warnOnFetchOpenOrdersWithoutSymbol"] = False
 
             logger.info(f"FuturesExchange {name} → FUTURES SANDBOX (testnet)")
+        else:
+            logger.info(f"FuturesExchange {name} → FUTURES LIVE (mainnet)")
 
         self.markets_loaded = False
         self._last_request_time = 0.0

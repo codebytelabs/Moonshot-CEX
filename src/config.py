@@ -36,6 +36,11 @@ class Settings(BaseSettings):
     binance_futures_testnet_api_secret: Optional[str] = Field(default=None, alias="BINANCE_FUTURES_TESTNET_API_SECRET")
     binance_futures_testnet_url: str = Field(default="https://testnet.binancefuture.com", alias="BINANCE_FUTURES_TESTNET_URL")
 
+    # ── Binance Futures Live (USDⓈ-M mainnet) ────────────────────────────
+    # Live futures endpoint. Used when EXCHANGE_MODE=live and TRADING_MODE=futures.
+    # Falls back to binance_api_key / binance_api_secret declared above.
+    binance_futures_url: str = Field(default="https://fapi.binance.com", alias="BINANCE_FUTURES_URL")
+
     # ── Futures / Leverage ───────────────────────────────────────────────
     trading_mode: str = Field(default="spot", alias="TRADING_MODE", description="spot | futures")
     futures_default_leverage: int = Field(default=3, alias="FUTURES_DEFAULT_LEVERAGE")

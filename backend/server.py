@@ -699,11 +699,36 @@ async def _startup():
         logger.info(f"  Margin type: {cfg.futures_margin_type}")
         logger.info("=" * 40)
 
+        # Pick keys + endpoint based on EXCHANGE_MODE.
+        # demo / paper → testnet keys + testnet URL
+        # live         → live BINANCE_API_KEY/SECRET + mainnet futures URL
+        _futures_mode = (cfg.exchange_mode or "demo").lower()
+        if _futures_mode == "live":
+            _futures_api_key = cfg.binance_api_key
+            _futures_api_secret = cfg.binance_api_secret
+            _futures_url = cfg.binance_futures_url
+            if not _futures_api_key or not _futures_api_secret:
+                raise RuntimeError(
+                    "EXCHANGE_MODE=live requires BINANCE_API_KEY and "
+                    "BINANCE_API_SECRET to be set in .env"
+                )
+            logger.info(
+                f"[Startup] Futures connector → LIVE mainnet ({_futures_url})"
+            )
+        else:
+            _futures_api_key = cfg.binance_futures_testnet_api_key
+            _futures_api_secret = cfg.binance_futures_testnet_api_secret
+            _futures_url = cfg.binance_futures_testnet_url
+            logger.info(
+                f"[Startup] Futures connector → TESTNET ({_futures_url}) "
+                f"[mode={_futures_mode}]"
+            )
+
         _futures_exchange = FuturesExchangeConnector(
             name="binance",
-            api_key=cfg.binance_futures_testnet_api_key,
-            api_secret=cfg.binance_futures_testnet_api_secret,
-            futures_url=cfg.binance_futures_testnet_url,
+            api_key=_futures_api_key,
+            api_secret=_futures_api_secret,
+            futures_url=_futures_url,
             default_leverage=cfg.futures_default_leverage,
             margin_type=cfg.futures_margin_type,
         )
@@ -1411,7 +1436,11 @@ async def _run_cycle():
 
     # In demo/live mode: fetch real available USDT cash so we never send an
     # order larger than what the exchange account actually holds.
-    _MIN_POSITION_USD = 110.0 if STATE.get("trading_mode") == "futures" else 50.0
+    # v8.1: removed hard $110 cash floor — risk manager + SL/cooldown/halt are
+    # sufficient guardrails.  Keep a tiny dynamic minimum so Binance doesn't
+    # reject sub-minimum orders.
+    _eq = STATE.get("current_equity", equity)
+    _MIN_POSITION_USD = max(15.0, _eq * 0.04) if STATE.get("trading_mode") == "futures" else 15.0
     available_cash_usd = equity  # paper fallback: treat full equity as available
     _is_futures_cycle = STATE.get("trading_mode") == "futures" and _futures_exchange
     if not _skip_entries and _uses_exchange_account_state():
@@ -1432,15 +1461,17 @@ async def _run_cycle():
                 f"[Cycle {cycle}] Could not fetch cash balance, using equity: {_e}"
             )
 
+    # v8.2: keep $30 free-USDT buffer for margin safety / leverage flexibility.
+    _CASH_FLOOR_USD = 30.0
     if (
         not _skip_entries
         and _uses_exchange_account_state()
-        and available_cash_usd < _MIN_POSITION_USD
+        and available_cash_usd < _CASH_FLOOR_USD
     ):
         trace["steps"].append(f"skip_entries:cash_too_low:${available_cash_usd:.0f}")
         logger.warning(
-            f"[Cycle {cycle}] Only ${available_cash_usd:.2f} USDT free — "
-            f"skipping new entries until positions close and cash frees up."
+            f"[Cycle {cycle}] Only ${available_cash_usd:.2f} USDT free (floor=${_CASH_FLOOR_USD:.0f}) — "
+            f"skipping new entries until positions close."
         )
         _skip_entries = True
 
@@ -1696,13 +1727,22 @@ async def _run_cycle():
                 size_usd = min(size_usd, available_cash_usd * 0.92 * _trade_leverage)
             # v5.0 Wave Rider: minimum margin floor — positions below $150 margin
             # produce wins too small to offset losses ($5-20 wins vs $30-40 losses).
-            # Data: money-printing period had $467 avg margin; bleeding period $65-88.
+            # v8.3: scale floor with account size so small accounts aren't forced into
+            # oversized trades that exceed available cash (e.g. $150 margin on $388
+            # equity = 38%, way above the 12% max_single cap).
             _margin_usd = size_usd / _trade_leverage
-            _MIN_MARGIN_FLOOR = 150.0
+            _MIN_MARGIN_FLOOR = min(150.0, max(30.0, equity * 0.10))
+            logger.info(
+                f"[Sizing] {symbol} equity=${equity:.2f} floor=${_MIN_MARGIN_FLOOR:.2f} margin=${_margin_usd:.2f}"
+            )
             if _margin_usd < _MIN_MARGIN_FLOOR:
-                size_usd = _MIN_MARGIN_FLOOR * _trade_leverage
+                _new_size = _MIN_MARGIN_FLOOR * _trade_leverage
+                # Don't let the floor push us above available cash
+                if _uses_exchange_account_state():
+                    _new_size = min(_new_size, available_cash_usd * 0.92 * _trade_leverage)
+                size_usd = _new_size
                 logger.info(
-                    f"[Sizing] {symbol} margin floor applied: ${_margin_usd:.0f} → ${_MIN_MARGIN_FLOOR:.0f}"
+                    f"[Sizing] {symbol} margin floor applied: ${_margin_usd:.0f} → {size_usd / _trade_leverage:.0f}"
                 )
             logger.info(
                 f"[Sizing] {symbol} FINAL notional=${size_usd:.0f} margin=${size_usd / _trade_leverage:.0f} "
@@ -2710,6 +2750,52 @@ async def _update_equity():
                 total_usd = float(usdt_info.get("total", 0.0) or 0.0)
                 if total_usd == 0:
                     total_usd = float(usdt_info.get("free", 0.0) or 0.0)
+
+                # ── Add non-USDT coin holdings in futures wallet ──────────
+                coin_holdings: dict[str, float] = {}
+                for currency, amounts in fut_balance.items():
+                    if currency in (
+                        "USDT",
+                        "free",
+                        "used",
+                        "total",
+                        "info",
+                        "timestamp",
+                        "datetime",
+                    ):
+                        continue
+                    if not isinstance(amounts, dict):
+                        continue
+                    amount = float(
+                        amounts.get("total", 0) or amounts.get("free", 0) or 0
+                    )
+                    if amount > 1e-8:
+                        coin_holdings[currency] = amount
+
+                if coin_holdings:
+                    logger.info(
+                        f"[Equity] Pricing futures coin holdings: {list(coin_holdings.keys())}"
+                    )
+                    for coin, amount in coin_holdings.items():
+                        try:
+                            fut_sym = f"{coin}/USDT:USDT"
+                            ticker = await _futures_exchange.exchange.fetch_ticker(
+                                fut_sym
+                            )
+                            price = float(
+                                ticker.get("last") or ticker.get("close") or 0
+                            )
+                            if price > 0:
+                                coin_usd = amount * price
+                                total_usd += coin_usd
+                                logger.info(
+                                    f"[Equity]   {coin}: {amount} @ ${price:,.2f} = ${coin_usd:,.2f}"
+                                )
+                        except Exception as te:
+                            logger.info(
+                                f"[Equity]   Could not price {coin}: {te}"
+                            )
+
                 # Add unrealized PnL from open positions
                 raw_positions = await _futures_exchange.exchange.fetch_positions()
                 for fpos in raw_positions:
@@ -3459,7 +3545,13 @@ async def _get_exchange_account_snapshot() -> dict:
 
     # ── Futures mode: fetch positions from exchange ──────────────────────
     if _is_futures_snap:
-        return await _get_futures_account_snapshot(cash_usd, tracked_by_symbol)
+        snap = await _get_futures_account_snapshot(cash_usd, tracked_by_symbol)
+        # Use cycle-updated equity which includes non-USDT coin holdings (e.g. BNB
+        # in futures wallet).  The snapshot recalculates from USDT-only cash_usd.
+        snap["equity"] = round(
+            STATE.get("current_equity", snap["equity"]), 2
+        )
+        return snap
 
     # ── Spot mode: scan coin holdings in balance ────────────────────────
     holdings: list[tuple[str, float]] = []

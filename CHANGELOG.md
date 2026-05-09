@@ -5,6 +5,37 @@ Format: **version → date → category → what changed → why**.
 
 ---
 
+## v8.3 — May 8, 2026 — Live Mainnet Stable + Equity & Sizing Fixes
+
+> **Mission:** First stable release running on Binance Futures **live mainnet** (not testnet). Fixes three real-money blockers: equity chart ignoring non-USDT wallet holdings, hard $110 cash floor blocking all new entries, and fixed $150 margin floor forcing oversized trades on sub-$500 accounts.
+
+### WHAT CHANGED
+
+| Area | Change | Why |
+|---|---|---|
+| `backend/server.py` (`_update_equity`) | Futures equity now sums USDT cash + non-USDT coin holdings (priced via live tickers) + unrealized PnL | BNB or other coin wallet balances were silently missing from equity chart → reported equity was $100s below actual |
+| `backend/server.py` (`_get_exchange_account_snapshot`) | Snapshot equity now reads `STATE['current_equity']` instead of recomputing from cash_usd-only | Portfolio API and UI were showing stale/low equity that disagreed with internal risk manager |
+| `backend/server.py` (cash floor) | Removed hard $110 cash floor; replaced with lean $30 safety buffer | $110 floor blocked the bot from opening any new positions the instant free USDT dropped below $110, even with 2 positions worth of equity already deployed |
+| `backend/server.py` (margin floor) | Margin floor now dynamic: `max($30, min($150, equity × 10%))` and capped by `available_cash × 0.92 × leverage` | Static $150 margin was 38% of a $388 account → trivially violated the 12% `max_single_pct` cap and produced `-2019 Margin is insufficient` errors on every 3rd+ position |
+| `src/exchange_ccxt.py` | `FuturesExchangeConnector.__init__` auto-detects testnet vs mainnet from URL (`testnet` substring) or explicit `sandbox=` flag | Needed to flip between `fapi.binance.com` (live) and `testnet.binancefuture.com` without code edits |
+| `src/config.py` | Added `exchange_mode` / `binance_futures_url` selectors so `EXCHANGE_MODE=live` picks mainnet creds + URL | Previously the bot silently fell back to testnet keys regardless of mode |
+| `scripts/validate_binance_live.py` | New read-only preflight: checks permissions, USDⓈ-M balance, Coin-M balance, spot balance, IP whitelist | Safety gate — never cut over to live keys without explicit verification |
+| `scripts/test_live_order.py` | Places + immediately cancels a far-from-market limit order | Proves signing works on mainnet without risking capital |
+
+### KEY NUMBERS (POST-v8.3)
+
+- **Equity** (pre-fix reported): $286 → (post-fix actual): **$388** (delta was a forgotten BNB holding)
+- **Max positions** (pre-fix): 2 (stuck on $110 cash floor) → (post-fix): **4 concurrent** live
+- **Best live trade (TWT/USDT)**: **+$19.25** on a $50 margin position
+- **24h live PnL** (as of first stable day): **+$20 (+5.1%)** on $388 principal
+
+### KNOWN LIMITATIONS
+
+- Tier hardcap at `<$500 = 3x` caps small accounts from using the full 1-5x leverage range the engine computes (tracked for v8.4).
+- $30 cash floor leaves ~6% of capital idle even though isolated margin makes position-level liquidation strictly independent of free wallet cash (tracked for v8.4).
+
+---
+
 ## v8.1 — May 4, 2026 — Lean Hybrid Intelligence Layer (Phases 0-7)
 
 > **Mission:** Bolt a math-first / LLM-second intelligence layer onto the existing Moonshot-CEX bot without disturbing the proven Bayesian + risk machinery. Hard math gates run first; a multi-agent **Swarm** committee then either adjusts the posterior or hard-vetoes trades. The system gets **demonstrably sharper the longer it runs** through persistent memory, parameter promotion, and nightly walk-forward research. Deployed live to **VM3** (AWS Sydney).
