@@ -13,6 +13,22 @@ interface Trade {
   closed_at?: number;
 }
 
+function formatClosedAt(ts?: number): string {
+  if (!ts || ts <= 0) return "—";
+  const d = new Date(ts * 1000);
+  const now = new Date();
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  const hh = d.getHours().toString().padStart(2, "0");
+  const mm = d.getMinutes().toString().padStart(2, "0");
+  if (sameDay) return `${hh}:${mm}`;
+  const mo = (d.getMonth() + 1).toString().padStart(2, "0");
+  const dd = d.getDate().toString().padStart(2, "0");
+  return `${mo}-${dd} ${hh}:${mm}`;
+}
+
 interface Props {
   trades: unknown[];
 }
@@ -95,6 +111,7 @@ export default function TradeLog({ trades }: Props) {
                     <div className="flex items-center gap-3 mt-1 text-[9px] mono text-slate-500">
                       <span>{t.setup_type ?? "—"}</span>
                       <span>{(t.hold_time_hours ?? 0).toFixed(1)}h</span>
+                      <span title={t.closed_at ? new Date(t.closed_at * 1000).toLocaleString() : ""}>{formatClosedAt(t.closed_at)}</span>
                     </div>
                   </div>
                 );
@@ -105,7 +122,7 @@ export default function TradeLog({ trades }: Props) {
             <table className="hidden md:table w-full text-[10px] mono">
               <thead>
                 <tr className="border-b border-white/5">
-                  {["Symbol", "Exit", "Entry", "Exit Px", "PnL", "%", "Setup", "Hold"].map((h) => (
+                  {["Symbol", "Exit", "Entry", "Exit Px", "PnL", "%", "Setup", "Hold", "Closed"].map((h) => (
                     <th key={h} className="text-left px-2 py-1.5 text-slate-600 font-medium">{h}</th>
                   ))}
                 </tr>
@@ -144,6 +161,9 @@ export default function TradeLog({ trades }: Props) {
                       </td>
                       <td className="px-2 py-1.5 text-slate-500">{t.setup_type ?? "—"}</td>
                       <td className="px-2 py-1.5 text-slate-600">{(t.hold_time_hours ?? 0).toFixed(1)}h</td>
+                      <td className="px-2 py-1.5 text-slate-500 whitespace-nowrap" title={t.closed_at ? new Date(t.closed_at * 1000).toLocaleString() : ""}>
+                        {formatClosedAt(t.closed_at)}
+                      </td>
                     </tr>
                   );
                 })}

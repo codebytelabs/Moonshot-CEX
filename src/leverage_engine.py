@@ -156,13 +156,20 @@ class LeverageEngine:
     def adjust_for_account_tier(self, leverage: int, equity: float) -> int:
         """Reduce max leverage for smaller accounts (more vulnerable to liquidation).
 
-        v6.0 OVERHAUL: hard cap at 5x regardless of account size.
-        Trade data showed high leverage (7-10x) amplified losses without
-        improving win rate — smaller moves trigger stops on leveraged positions.
+        v8.4 RESCALE: liquidation % is account-size-invariant (e.g. 5x always
+        liquidates at ~-17% adverse move regardless of $400 or $4M principal).
+        The tier cap was set in v6.0 during the bot's negative-expectancy era
+        and is no longer aligned with live performance. Rescaled tiers:
+          <$250   → cap 3x (too small — fee drag is >10x worse per trade)
+          <$1000  → cap 5x (lets sub-$500 accounts access A+ setups)
+          <$5000  → cap 5x (was already 5x)
+          >=$5000 → cap 5x (v6.0 _HARD_CAP preserved — 7-10x hurt win rate)
         """
         _HARD_CAP = 5
-        if equity < 500:
+        if equity < 250:
             return min(leverage, 3, _HARD_CAP)
-        elif equity < 2000:
+        elif equity < 1000:
+            return min(leverage, 5, _HARD_CAP)
+        elif equity < 5000:
             return min(leverage, 5, _HARD_CAP)
         return min(leverage, _HARD_CAP)

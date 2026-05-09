@@ -18,6 +18,7 @@ interface Position {
   tier1_done: boolean;
   tier2_done: boolean;
   posterior: number;
+  opened_at?: number;
 }
 
 interface Props {
@@ -26,7 +27,23 @@ interface Props {
   readOnly?: boolean;
 }
 
-const COLS = ["Symbol", "Setup", "Entry", "Current", "Unr. PnL", "Size", "SL", "TP1", "TP2", "Trail", "Hold", "T1", "P(win)", ""];
+const COLS = ["Symbol", "Setup", "Entry", "Current", "Unr. PnL", "Size", "SL", "TP1", "TP2", "Trail", "Opened", "Hold", "T1", "P(win)", ""];
+
+function formatOpenedAt(ts?: number): string {
+  if (!ts || ts <= 0) return "—";
+  const d = new Date(ts * 1000);
+  const now = new Date();
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  const hh = d.getHours().toString().padStart(2, "0");
+  const mm = d.getMinutes().toString().padStart(2, "0");
+  if (sameDay) return `${hh}:${mm}`;
+  const mo = (d.getMonth() + 1).toString().padStart(2, "0");
+  const dd = d.getDate().toString().padStart(2, "0");
+  return `${mo}-${dd} ${hh}:${mm}`;
+}
 
 export default function PositionsPanel({ positions, onClose, readOnly }: Props) {
   const pos = positions as Position[];
@@ -99,6 +116,10 @@ export default function PositionsPanel({ positions, onClose, readOnly }: Props) 
                         <span className="text-slate-300">${p.amount_usd?.toFixed(0)}</span>
                       </div>
                       <div>
+                        <span className="text-slate-600">Opened </span>
+                        <span className="text-slate-400">{formatOpenedAt(p.opened_at)}</span>
+                      </div>
+                      <div>
                         <span className="text-slate-600">Hold </span>
                         <span className="text-slate-400">{p.hold_time_hours?.toFixed(1)}h</span>
                       </div>
@@ -157,6 +178,9 @@ export default function PositionsPanel({ positions, onClose, readOnly }: Props) 
                       <td className="px-1.5 py-1.5 text-green-300 whitespace-nowrap">{p.take_profit_2?.toPrecision(5) ?? "—"}</td>
                       <td className="px-1.5 py-1.5 text-amber-400 whitespace-nowrap">
                         {p.trailing_stop ? p.trailing_stop.toPrecision(5) : "—"}
+                      </td>
+                      <td className="px-1.5 py-1.5 text-slate-500 whitespace-nowrap" title={p.opened_at ? new Date(p.opened_at * 1000).toLocaleString() : ""}>
+                        {formatOpenedAt(p.opened_at)}
                       </td>
                       <td className="px-1.5 py-1.5 text-slate-500 whitespace-nowrap">{p.hold_time_hours?.toFixed(1)}h</td>
                       <td className="px-1.5 py-1.5 whitespace-nowrap">

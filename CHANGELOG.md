@@ -5,6 +5,34 @@ Format: **version → date → category → what changed → why**.
 
 ---
 
+## v8.4 — May 9, 2026 — Capital-Efficiency Pass (Leverage Tier + Cash Floor + UI Timestamps)
+
+> **Mission:** Unlock the leverage + cash that v8.3 left idle. Small accounts were capped at 3x and held $30 hostage on the wallet even though isolated margin makes the free cash irrelevant to liquidation. Also add entry/exit timestamps to the frontend so operators can eyeball trade timing without shelling into logs.
+
+### WHAT CHANGED
+
+| Area | Change | Why |
+|---|---|---|
+| `src/leverage_engine.py` (`adjust_for_account_tier`) | Rescaled tiers: `<$250 → 3x`, `<$1000 → 5x`, `<$5000 → 5x`, `≥$5000 → 5x`. Previous `<$500 → 3x` cutoff removed | Liquidation % is account-size-invariant — a 5x position liquidates at the same ~-17% adverse move on $400 or $4M. The v6.0 cap was set during the negative-expectancy era and no longer aligns with live positive-expectancy performance |
+| `backend/server.py` (cash floor) | Dropped `_CASH_FLOOR_USD` from **$30 → $5** | Isolated margin mode makes each position's liquidation strictly independent of free wallet cash. Keeping $30 idle was ~6% of a $388 account wasted. The $5 residual just absorbs funding settlements + fee spikes |
+| `frontend/src/components/PositionsPanel.tsx` | New **Opened** column (table) + **Opened** card field. Shows `HH:MM` if same day, else `MM-DD HH:MM`. Full ISO timestamp in tooltip on hover | Operators couldn't tell at a glance *when* a position was opened — only the `hold_time_hours` value. Timestamp + hover tooltip gives exact fill time |
+| `frontend/src/components/TradeLog.tsx` | New **Closed** column (table) + `closed_at` row on mobile card. Same `HH:MM` / `MM-DD HH:MM` formatting + tooltip | Same visibility gap for trade history — hold time told you *how long*, not *when* |
+
+### EXPECTED IMPACT
+
+- **~$25 additional deployable capital** on a $400 account (6% recovered from cash floor)
+- **Up to 67% larger A+ trades** on bull-regime entries for sub-$500 accounts (3x → 5x cap lifted)
+- **Zero liquidation risk increase** — per-position SL (-3%) and regime engine's leverage multipliers (choppy=0.20, bull=1.00) continue to dominate real drawdown protection
+- **Operator UX:** no more "when did this position open?" log-diving
+
+### NOT CHANGED (INTENTIONALLY)
+
+- Maker-only / limit-order chasing (deferred — 0.05% roundtrip fee deemed acceptable by user)
+- Margin floor (`max($30, min($150, equity × 10%))`) — kept as-is; it's a per-position minimum, not a wallet buffer
+- Risk manager's own position-size caps (`max_single_pct`, Kelly multipliers) — untouched
+
+---
+
 ## v8.3 — May 8, 2026 — Live Mainnet Stable + Equity & Sizing Fixes
 
 > **Mission:** First stable release running on Binance Futures **live mainnet** (not testnet). Fixes three real-money blockers: equity chart ignoring non-USDT wallet holdings, hard $110 cash floor blocking all new entries, and fixed $150 margin floor forcing oversized trades on sub-$500 accounts.

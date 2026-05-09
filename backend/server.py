@@ -1461,8 +1461,10 @@ async def _run_cycle():
                 f"[Cycle {cycle}] Could not fetch cash balance, using equity: {_e}"
             )
 
-    # v8.2: keep $30 free-USDT buffer for margin safety / leverage flexibility.
-    _CASH_FLOOR_USD = 30.0
+    # v8.4: drop floor to $5 — isolated margin means each position's liquidation
+    # is independent of free wallet cash. Keep a tiny buffer only to absorb
+    # funding settlements + sub-cent fee spikes between cycles.
+    _CASH_FLOOR_USD = 5.0
     if (
         not _skip_entries
         and _uses_exchange_account_state()
