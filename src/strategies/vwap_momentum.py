@@ -25,8 +25,8 @@ class VWAPMomentumStrategy(BaseStrategy):
     max_signals_per_cycle = 3
 
     # ── Parameters ───────────────────────────────────────────────────────────
-    VOL_THRESHOLD = 1.5         # volume must be 1.5x average
-    VWAP_BUFFER_PCT = 0.3       # price must be 0.3%+ above/below VWAP
+    VOL_THRESHOLD = 2.0         # volume must be 2.0x average
+    VWAP_BUFFER_PCT = 0.5       # price must be 0.5%+ above/below VWAP
     ATR_SL_MULT = 1.3           # Tight stop since it's a breakout
     ATR_TP_MULT = 2.0           # take profit = 2 × ATR
     ATR_TRAIL_MULT = 1.0        # Trailing distance = 1.0x ATR

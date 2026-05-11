@@ -150,7 +150,7 @@ class Settings(BaseSettings):
     tier2_r_multiple: float = Field(default=3.0, alias="TIER2_R_MULTIPLE")
     tier2_exit_pct: float = Field(default=0.25, alias="TIER2_EXIT_PCT")
     runner_trailing_stop_pct: float = Field(default=0.03, alias="RUNNER_TRAILING_STOP_PCT")
-    time_exit_hours: float = Field(default=6.0, alias="TIME_EXIT_HOURS")  # was 4.0 — give winners room to run
+    time_exit_hours: float = Field(default=4.0, alias="TIME_EXIT_HOURS")
     max_sell_retries: int = Field(default=3, alias="MAX_SELL_RETRIES")
     momentum_recheck_interval_minutes: int = Field(default=30, alias="MOMENTUM_RECHECK_INTERVAL_MINUTES")  # was 5 — stop the 15-min chop
     symbol_cooldown_minutes: float = Field(default=30.0, alias="SYMBOL_COOLDOWN_MINUTES")  # min wait before re-entering same symbol after any non-TP exit
@@ -163,6 +163,7 @@ class Settings(BaseSettings):
     pyramid_enabled: bool = Field(default=True, alias="PYRAMID_ENABLED")
     pyramid_max_adds: int = Field(default=2, alias="PYRAMID_MAX_ADDS")
     pyramid_min_r_to_add: float = Field(default=1.5, alias="PYRAMID_MIN_R_TO_ADD")
+    shorts_enabled: bool = Field(default=False, alias="SHORTS_ENABLED")
 
     # ── Position Scaling ─────────────────────────────────────────────────────
     # When a signal fires for a symbol already held, scale instead of sell+rebuy.

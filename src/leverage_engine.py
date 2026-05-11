@@ -160,16 +160,16 @@ class LeverageEngine:
         liquidates at ~-17% adverse move regardless of $400 or $4M principal).
         The tier cap was set in v6.0 during the bot's negative-expectancy era
         and is no longer aligned with live performance. Rescaled tiers:
-          <$250   → cap 3x (too small — fee drag is >10x worse per trade)
-          <$1000  → cap 5x (lets sub-$500 accounts access A+ setups)
-          <$5000  → cap 5x (was already 5x)
+          <$250   → cap 2x (fee drag + variance dominate)
+          <$1000  → cap 3x (live edge better than 4x/5x)
+          <$5000  → cap 4x (slight derisking from 5x)
           >=$5000 → cap 5x (v6.0 _HARD_CAP preserved — 7-10x hurt win rate)
         """
         _HARD_CAP = 5
         if equity < 250:
-            return min(leverage, 3, _HARD_CAP)
+            return min(leverage, 2, _HARD_CAP)
         elif equity < 1000:
-            return min(leverage, 5, _HARD_CAP)
+            return min(leverage, 3, _HARD_CAP)
         elif equity < 5000:
-            return min(leverage, 5, _HARD_CAP)
+            return min(leverage, 4, _HARD_CAP)
         return min(leverage, _HARD_CAP)

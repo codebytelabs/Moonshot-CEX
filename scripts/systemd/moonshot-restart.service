@@ -1,7 +1,6 @@
 [Unit]
 Description=Conditional restart for Moonshot bot (zero-position safe)
-After=moonshot-bot.service docker.service
-Requires=docker.service
+After=moonshot-bot.service
 
 [Service]
 Type=oneshot

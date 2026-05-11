@@ -1517,6 +1517,11 @@ async def _run_cycle():
             _btc_momentum = await _watcher.btc_momentum_score()
             STATE["btc_trend_bullish"] = _btc_momentum["bullish"]
             STATE["btc_momentum_score"] = _btc_momentum["score"]
+            STATE["btc_price"] = float(
+                _btc_momentum.get("price")
+                or _btc_momentum.get("btc_price")
+                or STATE.get("btc_price", 0.0)
+            )
         except Exception as _btc_err:
             logger.warning(f"[Cycle {cycle}] BTC momentum check failed: {_btc_err}")
 
@@ -1818,11 +1823,12 @@ async def _run_cycle():
         # v7.2: Shorts DISABLED. 0% win rate across ~17 short trades (net -$300+).
         # Crypto altcoins have structural long bias; shorts fight gravity.
         _direction = setup.get("direction", "long")
-        if _direction == "short":
+        _shorts_enabled = bool(getattr(cfg, "shorts_enabled", False))
+        if _direction == "short" and not _shorts_enabled:
             trace["steps"].append(f"skip_short_disabled:{symbol}")
             logger.info(
-                f"[Swarm] {symbol} skipped: short signals disabled (v7.2 — "
-                f"0% WR across 17 short trades). setup_type={setup.get('setup_type','?')}"
+                f"[Swarm] {symbol} skipped: shorts disabled (SHORTS_ENABLED=false). "
+                f"setup_type={setup.get('setup_type','?')}"
             )
             continue
 
@@ -1838,6 +1844,14 @@ async def _run_cycle():
                 logger.info(
                     f"[Swarm] {symbol} HARD BLOCKED: BTC crash "
                     f"(score={_btc_score:.2f} < 0.25). Protecting capital."
+                )
+                continue
+            _btc_is_bearish = not _btc_momentum.get("bullish", True)
+            if not _is_short_token and _btc_score < 0.50 and _btc_is_bearish:
+                trace["steps"].append(f"skip_btc_weak_bearish:{symbol}")
+                logger.info(
+                    f"[Swarm] {symbol} SKIPPED: BTC weak+bearish "
+                    f"(score={_btc_score:.2f}, bullish=False). Avoiding long entries in downtrend."
                 )
                 continue
 
@@ -2579,8 +2593,20 @@ async def _sweep_orphan_algo_orders_and_positions():
                             "pnl_usd": pnl_usd,
                             "pnl_pct": pnl_pct,
                             "close_reason": "ghost_close_sync",
+                            "exit_reason": "ghost_close_sync",
                             "hold_hours": pos.hold_time_hours(),
+                            "hold_time_hours": pos.hold_time_hours(),
                             "amount_usd": pos.amount_usd,
+                            "margin_usd": pos.margin_usd,
+                            "leverage": pos.leverage,
+                            "setup_type": pos.setup_type,
+                            "status": "closed",
+                            "exchange_mode": cfg.exchange_mode,
+                            "trading_mode": STATE.get("trading_mode", "spot"),
+                            "opened_at": pos.opened_at,
+                            "closed_at": pos.closed_at,
+                            "total_fees_usd": pos.total_fees_usd,
+                            "regime": STATE.get("regime", "unknown"),
                         }
                         _position_manager._closed_history.append(closed)
                         if len(_position_manager._closed_history) > 200:
@@ -2947,6 +2973,15 @@ async def _save_trade_to_db(trade: dict):
         doc["trading_mode"] = STATE.get("trading_mode", "spot")
         doc.setdefault("regime", STATE.get("regime", "unknown"))
         doc.setdefault("bigbrother_mode", STATE.get("bigbrother_mode", "normal"))
+        if "status" not in doc and (
+            doc.get("close_reason")
+            or doc.get("exit_reason")
+            or doc.get("closed_at")
+        ):
+            doc["status"] = "closed"
+        doc.setdefault("btc_momentum_score_at_entry", float(STATE.get("btc_momentum_score", 0.0)))
+        doc.setdefault("btc_trend_bullish_at_entry", bool(STATE.get("btc_trend_bullish", False)))
+        doc.setdefault("btc_price_at_entry", float(STATE.get("btc_price", 0.0)))
         doc["saved_at"] = int(time.time())
         await _db.trades.insert_one(doc)
     except Exception as e:

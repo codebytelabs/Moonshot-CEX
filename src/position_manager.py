@@ -1038,7 +1038,20 @@ class PositionManager:
         # Stop-loss + trailing-stop still always apply, so winners are never
         # left fully unprotected.
         _profit_lock_threshold = 1.0  # pct
+        _early_loss_threshold = -0.3  # pct
+        _early_loss_multiplier = 1.0
         _hard_cap_multiplier = 4.0
+        if (
+            pnl_pct < _early_loss_threshold
+            and hold_h >= effective_time_exit_hours * _early_loss_multiplier
+        ):
+            logger.info(
+                f"[PM] {symbol} time_exit_early_loss: "
+                f"hold={hold_h:.1f}h pnl={pnl_pct:+.2f}% < {_early_loss_threshold:+.2f}%"
+            )
+            return await self._execute_exit(
+                pos, current_price, "time_exit_early_loss", pos.amount
+            )
         if pnl_pct < _profit_lock_threshold and hold_h >= effective_time_exit_hours * 2:
             logger.info(
                 f"[PM] {symbol} time_exit_max (flat/losing): "
