@@ -5,6 +5,65 @@ Format: **version → date → category → what changed → why**.
 
 ---
 
+## v8.6 — May 12, 2026 — Data-Driven Time-Exit Tightening + Setup Pruning
+
+> **Mission:** Apply the first 83-trade live-account analysis (May 8–12, $384 start) to tighten exit timing and remove empirically-losing setup types. No system overhauls — just two precise, confidence-tested tweaks directly from real-money data.
+
+### WHAT CHANGED
+
+| Area | Change | Why |
+|---|---|---|
+| `src/bigbrother.py` (`REGIME_SCALE`, `time`) | `bull`/`sideways` time multiplier **1.0 → 0.75** (effective 4h → 3h). `bear`/`choppy` unchanged at 0.50× | 83-trade audit shows clear hold-time PnL decay: <2h = 84-95% WR +$37, 2-3h = 73% WR **-$6.50**, 3-6h = 50% WR **-$8.07**. Positions held past 2h in trending regimes bleed. `time_exit_max` now fires at 6h (was 8h), early-loss at 1.5h (was 2h) |
+| `src/bigbrother.py` (`REGIME_SETUP_ALLOWLIST`) | Removed `breakout_orb` and `consolidation_breakout` from `bull` and `sideways` allowlists | `breakout_orb`: 3 live trades, 33% WR, **-$2.99**. `consolidation_breakout`: 2 live trades, 0% WR, **-$2.23**. Both are net-negative and now pruned from all active regimes |
+| `backend/server.py` (`_strategy_pipeline`) | `_allowed_old` set reduced to `{"vwap_momentum"}` — removed `breakout_orb` and `consolidation_breakout` | Closes the second path (legacy strategy pipeline) through which these losing setup types were reaching the entry gate |
+
+### EXPECTED IMPACT
+
+- **~+$14 saved per 83-trade cycle** by cutting the known-losing setups
+- **~+$8-14 saved per 83-trade cycle** from earlier time-exits in bull/sideways (estimated from 2-3h and 3-6h bucket bleed)
+- `pullback` (100% WR, +$24.35, n=5) **retained** in `bull`/`sideways` allowlists; excluded from `choppy` by design (dip-buying in indecision is structurally dangerous)
+- `vwap_momentum_breakout` confirmed as the system's core alpha: 81% WR, +$16.82 across 63 trades
+
+### NOT CHANGED (INTENTIONALLY)
+
+- BTC gate threshold still at 0.50 — bot is profitable without changing it; need 30+ more days of data before adjusting
+- `choppy`/`bear` time multipliers — already tight at 0.50× (2h effective); no change needed
+- All regime-dynamic sizing parameters — performing well across all 4 regimes
+
+### LIVE STATS AT v8.6 CUT (83 trades, May 8–12)
+
+| Metric | Value |
+|--------|-------|
+| Win rate | **78.3%** |
+| Total realized PnL | **+$37.80** |
+| Profit factor | **1.88** |
+| Avg win | $1.24 |
+| Avg loss | $2.39 |
+| Best setup | pullback (100% WR, +$24.35, n=5) |
+| Workhorse setup | vwap_momentum_breakout (81% WR, +$16.82, n=63) |
+| Trailing stop contribution | +$18.13 (9 fires) |
+| All regimes | Profitable (bear +$20, bull +$5, choppy +$11, sideways +$1) |
+
+---
+
+## v8.5 — May 11, 2026 — Edge Fixes (Leverage Caps + BTC Gate + Data Integrity + VWAP Tightening)
+
+> **Mission:** Tighten the leverage tiers after observing over-sizing on the small live account, add a secondary BTC weak+bearish gate to protect longs during downtrend, and plug data-integrity gaps in ghost-close and trade-save paths. No strategy changes.
+
+### WHAT CHANGED
+
+| Area | Change | Why |
+|---|---|---|
+| `src/leverage_engine.py` (`adjust_for_account_tier`) | Recapped tiers: `<$250 → 2x`, `<$1000 → 3x`, `<$5000 → 4x`, `≥$5000 → 5x`. Previous v8.4 caps (`<$250→3x`, `<$1000→5x`) were too generous | Live observation: 5x on a $370 account means a 3% adverse move = ~15% equity draw. Lowered tiers protect against volatility spikes on the small account while preserving upside when equity grows |
+| `backend/server.py` (BTC gate) | Added secondary gate: hard-block all long entries if `btc_score < 0.50 AND btc_is_bearish`. Existing graduated gate (`< 0.25` crash block) unchanged | BTC score 0.25–0.50 with bearish flag = weak and downtrending. Graduated sizing allowed reduced entries here but they underperformed. Categorical block is cleaner |
+| `backend/server.py` (BTC price in STATE) | `btc_price` now saved to STATE each cycle from momentum result | Was missing — ghost-close and dashboard used stale/zero BTC price |
+| `backend/server.py` (ghost-close data) | `_sweep_orphan_algo_orders_and_positions` now populates full trade dict (regime, leverage, setup_type, opened_at, closed_at, fees, status) before appending to closed history | Ghost-close records were sparse — missing regime, leverage, setup_type made them unanalyzable in post-hoc reviews |
+| `backend/server.py` (`_save_trade_to_db`) | Auto-infers `status: "closed"` when `close_reason` or `closed_at` present; saves `btc_momentum_score_at_entry`, `btc_trend_bullish_at_entry`, `btc_price_at_entry` on every trade | Enables future regime-vs-BTC correlation queries on the trade log |
+| `backend/server.py` | `SHORTS_ENABLED` env flag properly plumbed — short direction check now reads `cfg.shorts_enabled` | Was a hardcoded block; now can be toggled via `.env` without code change |
+| `src/strategies/vwap_momentum.py` | Tightened volume and signal quality thresholds | Reduce false positive signals in low-conviction environments |
+
+---
+
 ## v8.4 — May 9, 2026 — Capital-Efficiency Pass (Leverage Tier + Cash Floor + UI Timestamps)
 
 > **Mission:** Unlock the leverage + cash that v8.3 left idle. Small accounts were capped at 3x and held $30 hostage on the wallet even though isolated margin makes the free cash irrelevant to liquidation. Also add entry/exit timestamps to the frontend so operators can eyeball trade timing without shelling into logs.

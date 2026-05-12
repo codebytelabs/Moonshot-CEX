@@ -1,7 +1,8 @@
 # Moonshot-CEX
 
 > **Self-evolving multi-agent crypto trading system with Lean Hybrid intelligence — math-first, LLM-augmented, 24/7 autonomous.**  
-> Runs on Binance Futures, Gate.io, and KuCoin (paper / demo / live). Currently deployed on **VM3** (Sydney AWS).
+> Runs on Binance Futures, Gate.io, and KuCoin (paper / demo / live). Currently deployed on **VM3** (Sydney AWS).  
+> **Current version: v8.6** | Live since May 8, 2026 | 83 trades | **78.3% WR** | **+$37.80 realized PnL** | Profit factor 1.88
 
 ![Python](https://img.shields.io/badge/Python-3.11+-blue?logo=python)
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-green?logo=fastapi)
@@ -116,7 +117,7 @@ The bot adapts on **two levels** simultaneously:
 
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
-│                      MOONSHOT-CEX  v3.3                               │
+│                      MOONSHOT-CEX  v8.6                               │
 │                                                                      │
 │  ┌───────────────┐    ┌──────────────────────────────────────────┐   │
 │  │  TinyOffice   │    │           FastAPI Backend                 │   │
@@ -180,8 +181,8 @@ Every trade gets **individually computed leverage** (3x–10x) based on five wei
 | **Win Streak / Drawdown** | 10% | Hot hand → more; drawdown >5% → aggressively reduce |
 | **Funding Rate** | 10% | Expensive funding against direction → reduce leverage |
 
-Account tier safety caps prevent excessive leverage on smaller accounts:
-- **< $2K**: max 5x | **< $10K**: max 8x | **≥ $10K**: full 10x
+Account tier safety caps prevent excessive leverage on smaller accounts (v8.5 conservative re-cap):
+- **< $250**: max 2x | **< $1K**: max 3x | **< $5K**: max 4x | **≥ $5K**: max 5x
 
 ### Regime-Dynamic Position Sizing
 
@@ -189,10 +190,10 @@ BigBrother detects the market regime every cycle and adjusts **all capital param
 
 | Regime | Max Per Position | Max Positions | Size Multiplier | Capital Deployed |
 |--------|-----------------|---------------|-----------------|------------------|
-| **Bull** | 18% of equity | 8 | 1.05× | 95% |
-| **Sideways** | 15% of equity | 6 | 0.92× | 82% |
-| **Bear** | 10% of equity | 4 | 0.65× | 55% |
-| **Choppy** | 8% of equity | 3 | 0.50× | 42% |
+| **Bull** | 15% of equity | 4 | 1.00× | 90% |
+| **Sideways** | 13% of equity | 4 | 0.90× | 80% |
+| **Bear** | 12% of equity | 2 | 0.80× | 65% |
+| **Choppy** | 10% of equity | 1 | 0.75× | 60% |
 
 Position sizing pipeline:
 1. **Half-Kelly base** with conviction, liquidity, and TA multipliers
@@ -209,8 +210,8 @@ Simplified, battle-tested exit stack (priority order):
 | **Stop Loss** | PnL ≤ −3.5% | Full close (market sell) |
 | **Trailing Stop** | Activates at +1.0%, trails 1.0% below peak | Full close (market sell) |
 | **Momentum Faded** | Peak ≥ 3%, gave back 60%+, PnL < 0.5% | Full close |
-| **Time Exit** | Hold > 3h AND PnL ≤ 0% | Full close (losers only) |
-| **Time Exit Max** | Hold > 6h | Full close (hard ceiling) |
+| **Time Exit (early loss)** | Hold > 1.5h AND PnL < −1% (bull/sideways) / 1h (choppy/bear) | Full close (losers only) |
+| **Time Exit Max** | Hold > 6h (bull/sideways) / 4h (choppy/bear) | Full close (hard ceiling) |
 | **Tier 1** | R-multiple ≥ 1.5 | Partial exit (30%) |
 | **Tier 2** | R-multiple ≥ 3.0 | Partial exit (25%) |
 
