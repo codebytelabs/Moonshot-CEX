@@ -47,8 +47,17 @@ REGIME_SCALE = {
     #                      intraday pullbacks instead of getting stopped at the first retrace.
     # time:  choppy 0.35→0.50 (53min→75min). v7.5 tightening over-corrected — 0.35× barely
     #         gives a valid position time to develop any momentum at all.
-    "bull":     {"sl": 1.0, "trail": 1.2, "time": 1.0},
-    "sideways": {"sl": 1.0, "trail": 1.0, "time": 1.0},
+    #
+    # v8.6 TIME-EXIT TIGHTENING (2026-05-12 data-driven):
+    # 83-trade live audit (May 8+, $384 account) shows clear hold-time decay:
+    #   <2h:  84-95% WR, +$37 pnl  → keep
+    #   2-3h: 73% WR, -$6.50 pnl  → bleed zone
+    #   3-6h: 50% WR, -$8.07 pnl  → loss zone
+    # bull/sideways were at 1.0× (4h base) — too lenient. Lowered to 0.75× (3h)
+    # so time_exit_max fires at 6h instead of 8h and early_loss fires at 1.5h
+    # instead of 2h. choppy/bear stay at 0.50× (already tight).
+    "bull":     {"sl": 1.0, "trail": 1.2, "time": 0.75},
+    "sideways": {"sl": 1.0, "trail": 1.0, "time": 0.75},
     "bear":     {"sl": 1.0, "trail": 0.9,  "trail_dist": 1.6, "time": 0.50},
     "choppy":   {"sl": 1.0, "trail": 0.85, "trail_dist": 2.0, "time": 0.50},
 }
@@ -92,22 +101,23 @@ REGIME_SETUP_ALLOWLIST = {
     # disable a strategy globally, zero its weight in
     # src/strategies/regime_engine.py::REGIME_WEIGHTS. The current EMA-trend
     # strategy emits setup_type="ema_ribbon_pullback" (not "ema_trend_follow").
+    # v8.6 PRUNE (2026-05-12, 83 live trades): breakout_orb 33% WR -$2.99 (n=3),
+    # consolidation_breakout 0% WR -$2.23 (n=2) — both removed. vwap_momentum_breakout
+    # remains the workhorse (81% WR, +$16.82, n=63). pullback (100% WR n=5, +$24.35)
+    # kept in bull/sideways but stays excluded from choppy by design (dip-buying in
+    # indecision is dangerous — trades shadow-prove this caution is correct).
     "bull": {
         "breakout",
-        "breakout_orb",
         "momentum",
         "momentum_short",
         "pullback",
-        "consolidation_breakout",
         "vwap_momentum_breakout",
     },
     "sideways": {
         "breakout",
-        "breakout_orb",
         "momentum",
         "momentum_short",
         "pullback",
-        "consolidation_breakout",
         "vwap_momentum_breakout",
     },
     # BEAR: momentum longs + shorts. The BTC trend gate (EMA9 >= EMA21*0.997, RSI>40)

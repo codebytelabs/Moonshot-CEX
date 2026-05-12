@@ -1098,10 +1098,10 @@ async def _run_cycle():
             )
             # v8.0: Old pipeline — allow only setups with positive expectancy
             # per 7-day data (153 trades). Block known losers at the source.
-            # ALLOWED: vwap_momentum, consolidation_breakout, breakout_orb
-            # BLOCKED: momentum, ema_trend_follow, ema_ribbon_pullback,
-            #           bb_squeeze_breakout, bb_mean_reversion
-            _allowed_old = {"vwap_momentum", "consolidation_breakout", "breakout_orb"}
+            # v8.6 PRUNE (2026-05-12, 83 live trades): breakout_orb 33% WR -$2.99 (n=3),
+            # consolidation_breakout 0% WR -$2.23 (n=2). Both pruned. vwap_momentum
+            # only remaining setup — 81% WR, +$16.82 across 63 trades.
+            _allowed_old = {"vwap_momentum"}
             _filtered = []
             for sig in signals:
                 st = getattr(sig, "setup_type", "")
