@@ -20,3 +20,9 @@ data/
 !data/historical/meta/
 !data/historical/meta/.gitkeep
 reports/
+
+# Workspace / IDE artifacts
+.vscode/
+frontend/tsconfig.tsbuildinfo
+graphify-out/
+graphify_*
