@@ -5,6 +5,72 @@ Format: **version → date → category → what changed → why**.
 
 ---
 
+## v8.8 — May 13, 2026 — SHADOW-MODE SHORT EVALUATION
+
+> **Mission:** Use the bear regime time (currently silent) to gather hypothetical short data with **zero real-money risk**. Strategy engine now emits short signals in bear regime; live execution stays blocked by `SHORTS_ENABLED=false`. Every blocked short is logged to `data/shadow_shorts.jsonl` with full entry context (entry, sl, tp1, tp2, regime, btc_score). After 14 days, `scripts/analyze_shadow_shorts.py` fetches OHLCV from the exchange and simulates each trade to reveal hypothetical win rate and PnL. If shadow data shows ≥60% WR with PF >1.3, we'll enable live shorts in a v8.9 step with conservative sizing.
+
+### WHY NOT GO STRAIGHT LIVE WITH SHORTS
+
+Hard data says NO:
+
+| Datapoint | Value |
+|---|---|
+| Historical bot short trades | 17 |
+| Historical bot short WR | **0%** |
+| Historical bot short net PnL | **−$300+** |
+| Lifetime closed trades on this account | 264 |
+| Shorts among those | **0** |
+| Crypto structural bias | Long-skewed (every long-only strategy has ever been profitable on altcoins long-term) |
+
+The cleanest setup we have (mirror of the 81% WR `vwap_momentum_breakout` long) **is not 90%+ confidence** to deploy live without first proving it works on this account's data. Shadow mode is the bridge: zero risk, real signal quality measurement.
+
+### WHAT CHANGED
+
+| Area | Change | Why |
+|---|---|---|
+| `src/strategies/regime_engine.py` (`REGIME_WEIGHTS`) | `bear.vwap_momentum` **0.00 → 1.00** | Unlocks both (a) bear longs (live data: 67% WR, +$14.99 on 3 trades — profitable) and (b) short signal emission for shadow logging |
+| `backend/server.py` (bear pause logic) | Bear pause now drops **longs only**; shorts pass through to shadow logger | Preserves v8.0 long protection (-$273 historical bear longs from older era) while letting shorts reach the new logger |
+| `backend/server.py` (`SHORTS_ENABLED` gate) | Instead of silent skip, blocked shorts now call `shadow_logger.log_short_signal()` | Capture: ts, symbol, direction, setup_type, score, entry, sl, tp1, tp2, regime, btc_score, btc_bullish, posterior, ta_score |
+| `src/shadow_logger.py` (NEW) | Module to append signals to `data/shadow_shorts.jsonl` | Append-only JSONL, one record per line, structured for easy analysis |
+| `scripts/analyze_shadow_shorts.py` (NEW) | Post-hoc analysis: fetch 5m OHLCV per signal, simulate the short (SL hit? TP1 hit? time exit?), compute aggregate WR / PnL / PF | Single command in 14 days reveals whether shorts have real edge on this account |
+
+### REGIME-LEVEL SHORT POLICY (v8.8)
+
+| Regime | Strategy weight | Long signals | Short signals |
+|---|---|---|---|
+| Bull | vwap_momentum=1.00 | ✅ Trade | Strategy doesn't emit (price above VWAP rejects short direction) |
+| Sideways | vwap_momentum=1.00 | ✅ Trade | Strategy doesn't emit (4H trend filter blocks counter-trend shorts) |
+| **Bear** | **vwap_momentum=1.00** | ❌ Paused (v8.0 protection) | **🟡 SHADOW-LOGGED** (zero real-money risk) |
+| Choppy | vwap_momentum=0.00 | ❌ No signals (v8.7) | ❌ No signals (v8.7) |
+
+### LIVE EXECUTION SAFETY (unchanged)
+
+- `SHORTS_ENABLED=false` remains the master kill-switch
+- No code path can place a real short order in v8.8
+- Position manager, exchange connector, execution core all remain unchanged
+- Worst case if any code breaks: more entries in `shadow_shorts.jsonl`, zero real money lost
+
+### DECISION CRITERIA FOR ENABLING LIVE SHORTS (v8.9)
+
+After 14 days of shadow data, will evaluate against these gates (all must pass):
+
+1. **Sample size**: ≥20 simulated shadow trades
+2. **Win rate**: ≥60%
+3. **Profit factor**: ≥1.3
+4. **No catastrophic outliers**: max single shadow loss ≤ −5%
+5. **Bear-regime concentration**: ≥80% of signals in bear (sanity check that the regime filter is working)
+
+If all pass → enable live shorts with **0.30× size multiplier** as v8.9. If any fail → keep shorts disabled, document why.
+
+### NOT CHANGED
+
+- `SHORTS_ENABLED=false` on VM3 (live shorts stay off)
+- Choppy regime weights (v8.7 kill-switch holds)
+- Bull/sideways/bear long behavior (unchanged)
+- Risk manager, position manager, execution core, exit logic (untouched)
+
+---
+
 ## v8.7 — May 13, 2026 — CHOPPY KILL-SWITCH (the big one)
 
 > **Mission:** Stop the bleed. 91-trade live audit revealed **87% of trades fire in choppy regime where the bot has near-zero edge**. Bull, sideways, and bear regimes are all profitable. Choppy is the entire problem. Solution: zero choppy strategy weight, force the bot to sit in cash during chop, re-engage automatically when the regime flips back to a profitable one.

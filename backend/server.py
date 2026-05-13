@@ -1186,26 +1186,34 @@ async def _run_cycle():
             approved.append(setup)
             _regime_added += 1
 
-    # v8.0: Bear regime = pause. No new entries. Let existing positions resolve.
+    # v8.0: Bear regime = LONG pause. No new long entries. Let existing positions resolve.
+    # v8.8: Bear shorts now pass through to be shadow-logged at the SHORTS_ENABLED
+    # gate downstream. Real shorts are still blocked by SHORTS_ENABLED=false; this
+    # just lets the signal reach the logger for 14-day hypothetical-PnL analysis.
     if current_regime == "bear":
+        _kept_shorts = [s for s in approved if s.get("direction") == "short"]
+        _dropped_longs = len(approved) - len(_kept_shorts)
+        approved = _kept_shorts
+        _regime_added = len(_kept_shorts)
         logger.info(
-            f"[Cycle {cycle}] v8.0 BEAR PAUSE: {_regime_added} regime signals "
-            f"dropped — 7-day data: 27% WR, -$273 in bear regime."
+            f"[Cycle {cycle}] v8.0 BEAR PAUSE: dropped {_dropped_longs} long signals "
+            f"(7-day data: 27% WR, -$273 in bear). v8.8: passing {len(_kept_shorts)} "
+            f"short signals through for shadow logging."
         )
-        approved = []  # clear all approved signals in bear
-        _regime_added = 0
 
-    # Old pipeline slots (only for non-bear)
+    # Old pipeline slots — in bear, only keep short signals (for shadow logging)
     _old_added = 0
-    if current_regime != "bear":
-        for setup in strategy_setups:
-            sym = setup.get("symbol", "")
-            if sym not in seen_symbols:
-                seen_symbols.add(sym)
-                approved.append(setup)
-                _old_added += 1
+    for setup in strategy_setups:
+        sym = setup.get("symbol", "")
+        if sym in seen_symbols:
+            continue
+        if current_regime == "bear" and setup.get("direction") != "short":
+            continue  # bear longs still paused (v8.0)
+        seen_symbols.add(sym)
+        approved.append(setup)
+        _old_added += 1
 
-    # Legacy fallback (2 max slots)
+    # Legacy fallback (2 max slots, longs only) — bear stays at 0 for longs
     _legacy_slots = 0
     _legacy_max = 0 if current_regime == "bear" else 2
     for setup in legacy_approved:
@@ -1822,14 +1830,28 @@ async def _run_cycle():
         # ── Direction gate ─────────────────────────────────────────────────
         # v7.2: Shorts DISABLED. 0% win rate across ~17 short trades (net -$300+).
         # Crypto altcoins have structural long bias; shorts fight gravity.
+        # v8.8: When SHORTS_ENABLED=false, short signals are now SHADOW-LOGGED
+        # to data/shadow_shorts.jsonl for later analysis. Zero real-money risk —
+        # we accumulate hypothetical entries to evaluate whether the proven
+        # vwap_momentum LONG setup also works as a mirrored SHORT setup before
+        # ever enabling live shorts.
         _direction = setup.get("direction", "long")
         _shorts_enabled = bool(getattr(cfg, "shorts_enabled", False))
         if _direction == "short" and not _shorts_enabled:
-            trace["steps"].append(f"skip_short_disabled:{symbol}")
-            logger.info(
-                f"[Swarm] {symbol} skipped: shorts disabled (SHORTS_ENABLED=false). "
-                f"setup_type={setup.get('setup_type','?')}"
-            )
+            trace["steps"].append(f"shadow_short:{symbol}")
+            try:
+                from src.shadow_logger import log_short_signal
+                log_short_signal(
+                    symbol=symbol,
+                    setup=setup,
+                    market_ctx={
+                        "regime": _current_regime,
+                        "btc_score": _btc_score,
+                        "btc_bullish": bool(_btc_momentum.get("bullish", False)),
+                    },
+                )
+            except Exception as _e:
+                logger.debug(f"[ShadowShort] {symbol} log failed: {_e}")
             continue
 
         # ── BTC Graduated Sizing Gate (v7.4) ──────────────────────────────

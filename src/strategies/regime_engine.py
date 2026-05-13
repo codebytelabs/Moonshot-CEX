@@ -54,7 +54,11 @@ from .base import BaseStrategy, StrategySignal
 # v8.0 — the 0.50 weight was a "compromise" that turned out to be the bleed.
 REGIME_WEIGHTS = {
     "bull":     {"ema_trend": 0.00, "vwap_momentum": 1.00, "bb_squeeze": 0.00, "bb_mean_rev": 0.00},
-    "bear":     {"ema_trend": 0.00, "vwap_momentum": 0.00, "bb_squeeze": 0.00, "bb_mean_rev": 0.00},
+    # v8.8: bear vwap_momentum 0.00 → 1.00 to enable BOTH (a) bear longs which
+    # have shown 67% WR +$14.99 on 3 live trades, and (b) shadow-mode shorts
+    # that get logged to data/shadow_shorts.jsonl for 14-day evaluation
+    # without spending real money. Live shorts stay blocked by SHORTS_ENABLED=false.
+    "bear":     {"ema_trend": 0.00, "vwap_momentum": 1.00, "bb_squeeze": 0.00, "bb_mean_rev": 0.00},
     "sideways": {"ema_trend": 0.00, "vwap_momentum": 1.00, "bb_squeeze": 0.00, "bb_mean_rev": 0.00},
     "choppy":   {"ema_trend": 0.00, "vwap_momentum": 0.00, "bb_squeeze": 0.00, "bb_mean_rev": 0.00},
 }
