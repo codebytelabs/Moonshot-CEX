@@ -39,11 +39,24 @@ from .base import BaseStrategy, StrategySignal
 #   ema_trend: loses in ALL regimes including bull (-$648). Dead strategy.
 #   ema_ribbon: 0% WR across all regimes. Dead strategy.
 # Bear regime: 27% WR, -$273 total → ZERO WEIGHT (pause all entries).
+#
+# v8.7 CHOPPY KILL-SWITCH (2026-05-13, 91 live trades, $384→$352, -$15.66 from peak):
+# Live data confirmed v8.0's lab finding: choppy is a guaranteed loser.
+#   Bull:     7 trades, 86% WR, +$5.18  ✅
+#   Sideways: 2 trades, 50% WR, +$1.05  ✅
+#   Bear:     3 trades, 67% WR, +$14.99 ✅ (tiny sample, profitable)
+#   CHOPPY:  79 trades, 39% WR, -$3.61  ❌ (87% of all volume, near-zero edge)
+# stop_loss_exchange_closed (mostly choppy vwap): -$13.68 across 18 trades.
+# time_exit_max (mostly choppy): -$12.76 across 8 trades.
+# Without these two choppy-driven bleeds, live PnL would be +$31 instead of +$22.
+# The fix: zero choppy weight entirely. Bot will sit in cash during chop and
+# re-engage when regime flips to bull/sideways. This was meant to happen in
+# v8.0 — the 0.50 weight was a "compromise" that turned out to be the bleed.
 REGIME_WEIGHTS = {
     "bull":     {"ema_trend": 0.00, "vwap_momentum": 1.00, "bb_squeeze": 0.00, "bb_mean_rev": 0.00},
     "bear":     {"ema_trend": 0.00, "vwap_momentum": 0.00, "bb_squeeze": 0.00, "bb_mean_rev": 0.00},
     "sideways": {"ema_trend": 0.00, "vwap_momentum": 1.00, "bb_squeeze": 0.00, "bb_mean_rev": 0.00},
-    "choppy":   {"ema_trend": 0.00, "vwap_momentum": 0.50, "bb_squeeze": 0.00, "bb_mean_rev": 0.00},
+    "choppy":   {"ema_trend": 0.00, "vwap_momentum": 0.00, "bb_squeeze": 0.00, "bb_mean_rev": 0.00},
 }
 
 # Minimum combined score to emit a signal

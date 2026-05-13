@@ -2,7 +2,7 @@
 
 > **Self-evolving multi-agent crypto trading system with Lean Hybrid intelligence — math-first, LLM-augmented, 24/7 autonomous.**  
 > Runs on Binance Futures, Gate.io, and KuCoin (paper / demo / live). Currently deployed on **VM3** (Sydney AWS).  
-> **Current version: v8.6** | Live since May 8, 2026 | 83 trades | **78.3% WR** | **+$37.80 realized PnL** | Profit factor 1.88
+> **Current version: v8.7** | Live since May 8, 2026 | 91 trades | **73.6% WR** | Equity **$352** (peak $374) | Choppy regime now disabled — bot trades only when bull/sideways/bear edge is proven
 
 ![Python](https://img.shields.io/badge/Python-3.11+-blue?logo=python)
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-green?logo=fastapi)

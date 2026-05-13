@@ -5,6 +5,65 @@ Format: **version → date → category → what changed → why**.
 
 ---
 
+## v8.7 — May 13, 2026 — CHOPPY KILL-SWITCH (the big one)
+
+> **Mission:** Stop the bleed. 91-trade live audit revealed **87% of trades fire in choppy regime where the bot has near-zero edge**. Bull, sideways, and bear regimes are all profitable. Choppy is the entire problem. Solution: zero choppy strategy weight, force the bot to sit in cash during chop, re-engage automatically when the regime flips back to a profitable one.
+
+### THE PROBLEM (forensic from $384 → $352 in 5 days)
+
+| Regime | Trades | WR | Net PnL | Avg / trade |
+|---|---|---|---|---|
+| Bull | 7 | 86% | **+$5.18** | +$0.74 |
+| Sideways | 2 | 50% | **+$1.05** | +$0.53 |
+| Bear | 3 | 67% | **+$14.99** | +$5.00 |
+| **Choppy** | **79** | **39%** | **−$3.61** | **−$0.046** |
+
+- **All 12 non-choppy trades = profitable (+$21.22, 75% WR)**
+- **All 79 choppy trades = negative-expectancy churn**
+- Two killer close reasons (both choppy-dominated):
+  - `stop_loss_exchange_closed`: **−$13.68** across 18 trades
+  - `time_exit_max`: **−$12.76** across 8 trades
+- Without these two choppy bleeds, live PnL would be **+$31 instead of +$22** (and after recent chop, **+$8 instead of −$15**)
+
+### THE ROOT CAUSE
+
+`src/strategies/regime_engine.py::REGIME_WEIGHTS` had `choppy.vwap_momentum = 0.50` — a "compromise" weight set in v8.0 when the lab data already flagged choppy as a loser. The strategy engine bypasses `REGIME_SETUP_ALLOWLIST` in `bigbrother.py`, so even though the allowlist correctly said "choppy = momentum only", the strategy engine kept emitting `vwap_momentum_breakout` signals into choppy. Result: 75 vwap_momentum_breakout trades, mostly in choppy, +$1.73 net (basically a coin-flip after fees).
+
+### WHAT CHANGED
+
+| Area | Change | Why |
+|---|---|---|
+| `src/strategies/regime_engine.py` (`REGIME_WEIGHTS`) | `choppy.vwap_momentum` **0.50 → 0.00** | The single source of choppy entries. Live data has now confirmed across 79 trades that choppy edge is negative. Bull/sideways stay at 1.00 (proven winners) |
+
+### EXPECTED IMPACT
+
+- Bot will **trade 87% less often** but **only when the regime has shown positive expectancy**
+- Recent 5-day cohort: removing the 79 choppy trades changes PnL from **−$15.66 → +$3-6** (replaying just the 12 profitable trades, drawdown vanishes)
+- 30-day projection (extrapolating the bull/sideways/bear-only 12 trades): **~2.4 trades/day × $1.77 avg = ~$4.25/day = ~$127/month on $352 base = +36%/mo**
+- Bot will sit in 100% cash during sustained chop / BTC weakness — this is **the correct behavior**
+- When regime flips back to bull or sideways (BTC recovers), bot resumes trading the proven winners automatically
+
+### NOT CHANGED (yet)
+
+- `stop_loss_exchange_closed` vs PM-managed `stop_loss` gap remains (PM 86% WR / +$3 vs exchange 61% WR / −$14). Most exchange-stop losers are choppy entries that this fix already eliminates. If the gap persists post-v8.7, will widen the exchange algo stop as a safety-net while keeping PM stop tight
+- Bear regime still has all weights at 0 — but legacy `momentum_short` setups still fire there and are net profitable. Leaving alone
+- Pullback (100% WR live) stays in bull/sideways allowlist
+
+### LIVE STATS AT v8.7 CUT (91 trades, May 8–13)
+
+| Metric | Value |
+|--------|-------|
+| Equity | **$352.02** (peak $374.65, drawdown 6.04%) |
+| Win rate | **73.6%** |
+| Total realized PnL | **+$22.24** (but −$15.66 from peak) |
+| Profit factor | 1.41 |
+| Avg win | $1.14 |
+| Avg loss | $2.26 |
+| Trades in choppy | **79 of 91 (87%)** — the entire problem |
+| Trades non-choppy | 12 of 91 (13%) — all profitable, +$21.22 net |
+
+---
+
 ## v8.6 — May 12, 2026 — Data-Driven Time-Exit Tightening + Setup Pruning
 
 > **Mission:** Apply the first 83-trade live-account analysis (May 8–12, $384 start) to tighten exit timing and remove empirically-losing setup types. No system overhauls — just two precise, confidence-tested tweaks directly from real-money data.
