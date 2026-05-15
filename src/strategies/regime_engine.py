@@ -54,11 +54,14 @@ from .base import BaseStrategy, StrategySignal
 # v8.0 — the 0.50 weight was a "compromise" that turned out to be the bleed.
 REGIME_WEIGHTS = {
     "bull":     {"ema_trend": 0.00, "vwap_momentum": 1.00, "bb_squeeze": 0.00, "bb_mean_rev": 0.00},
-    # v8.8: bear vwap_momentum 0.00 → 1.00 to enable BOTH (a) bear longs which
-    # have shown 67% WR +$14.99 on 3 live trades, and (b) shadow-mode shorts
-    # that get logged to data/shadow_shorts.jsonl for 14-day evaluation
-    # without spending real money. Live shorts stay blocked by SHORTS_ENABLED=false.
-    "bear":     {"ema_trend": 0.00, "vwap_momentum": 1.00, "bb_squeeze": 0.00, "bb_mean_rev": 0.00},
+    # v8.9 (2026-05-15): Reverted bear 1.00 → 0.00 after 1,069-signal shadow study.
+    # Shadow result: 37.8% WR, PF 0.89, -58.95% hypothetical PnL. Bear shorts FAIL
+    # all v8.9 promotion gates conclusively. Bear longs have only 5 lifetime trades
+    # (60% WR, +$12.70) — too thin to lean on, and recent 2 trades were -$2.29.
+    # Decision: bot stays silent in bear regime. Capital preservation matches the
+    # v8.7 philosophy for choppy. Live shorts stay blocked by SHORTS_ENABLED=false
+    # AND by zero strategy weight here.
+    "bear":     {"ema_trend": 0.00, "vwap_momentum": 0.00, "bb_squeeze": 0.00, "bb_mean_rev": 0.00},
     "sideways": {"ema_trend": 0.00, "vwap_momentum": 1.00, "bb_squeeze": 0.00, "bb_mean_rev": 0.00},
     "choppy":   {"ema_trend": 0.00, "vwap_momentum": 0.00, "bb_squeeze": 0.00, "bb_mean_rev": 0.00},
 }

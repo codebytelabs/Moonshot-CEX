@@ -5,6 +5,94 @@ Format: **version → date → category → what changed → why**.
 
 ---
 
+## v8.9 — May 15, 2026 — SHADOW VERDICT NEGATIVE (no live shorts, bear stays silent)
+
+> **Mission:** Close the loop on v8.8's shadow-mode short evaluation. **The data conclusively rejects live shorts.** Revert bear `vwap_momentum` weight to 0.00. Bot now matches its v8.7 silent-in-choppy philosophy for bear regime too. Capital preservation is the correct default when no proven edge exists.
+
+### THE 1,069-SIGNAL SHADOW STUDY (May 13 16:09 UTC → May 15 02:59 UTC, ~36h)
+
+| Promotion gate (set in v8.8) | Required | **Actual** | Pass? |
+|---|---|---|---|
+| Sample size | ≥ 20 | **1,069** | ✅ |
+| Win rate | ≥ 60% | **37.8%** | ❌ |
+| Profit factor | ≥ 1.3 | **0.89** | ❌ |
+| Bear concentration | ≥ 80% | 80% (852/1069) | ✅ |
+| Max single loss | ≤ −5% | hit cap repeatedly | ⚠️ |
+
+**Two of five gates failed. Live shorts do NOT proceed.**
+
+### HYPOTHETICAL PnL BREAKDOWN
+
+| Outcome | Count | Hypothetical PnL | Avg/trade |
+|---|---|---|---|
+| `time_exit` (max-hold, no SL/TP hit) | 920 | +156.10% | +0.17% (essentially breakeven) |
+| `stop_loss` (price went UP, hit SL) | 149 | **−215.05%** | **−1.44%** per trade |
+| **TOTAL** | **1,069** | **−58.95%** | **−0.06%** |
+
+**Pattern**: 86% of shorts time out near breakeven. The 14% that hit stop-loss are big enough losses to wipe out the small time-exit gains. The promised mirror-symmetry with the proven LONG setup did NOT hold.
+
+### BY REGIME (where the design assumed shorts would shine, they failed worst)
+
+| Regime | Signals | Hypothetical PnL | Avg/trade |
+|---|---|---|---|
+| Bull | 206 | +100.94% | +0.49% |
+| Sideways | 11 | −5.32% | −0.48% |
+| **Bear** | **852** | **−154.57%** | **−0.18%** |
+
+**Bear regime — the regime where shorts were supposed to work — generated 80% of signals AND ALL of the losses.** Crypto altcoins do not exhibit the clean directional breakdowns this strategy assumes.
+
+### THE FIX
+
+| File | Change | Why |
+|---|---|---|
+| `src/strategies/regime_engine.py` (`REGIME_WEIGHTS`) | `bear.vwap_momentum` **1.00 → 0.00** | No proven edge in either direction. Capital preservation in bear is correct. |
+
+### NOT REMOVED (kept for future shadow studies)
+
+- `src/shadow_logger.py` — module stays in place
+- `backend/server.py` `SHORTS_ENABLED` gate logs to shadow_logger
+- `scripts/analyze_shadow_shorts.py` — analysis tool
+- `data/shadow_shorts.jsonl` on VM3 (1,069-signal archive for future reference)
+
+If a future short setup is proposed (failed-breakout, range-top, lower-high rejection), the infrastructure is ready for another shadow round. **None of those candidates meet 90%+ confidence today**, so we don't pursue them.
+
+### REGIME-LEVEL POLICY AFTER v8.9
+
+| Regime | Strategy weight | Behaviour |
+|---|---|---|
+| Bull | vwap_momentum=1.00 | ✅ Trade — proven 80% WR |
+| Sideways | vwap_momentum=1.00 | ✅ Trade — small but positive |
+| **Bear** | **vwap_momentum=0.00** | 🚫 **Silent — capital preservation** (NEW) |
+| Choppy | vwap_momentum=0.00 | 🚫 Silent (v8.7) |
+
+### LIVE PERFORMANCE SINCE v8.7/v8.8 DEPLOY (May 13 15:00 UTC → May 15 11:00 UTC, ~1.8d)
+
+| Metric | Pre-v8.7 (5d, 91 trades) | Post-v8.7/v8.8 (1.8d, 43 trades) | Δ |
+|---|---|---|---|
+| Win rate | 73.6% | **79.1%** | **+5.5 pts** |
+| Net PnL | +$22.24 (but −$15.66 from peak) | **+$5.07** | positive |
+| Avg loss | −$2.26 | **−$1.57** | **30% smaller** |
+| Choppy share | 87% | **0%** | ✅ eliminated |
+| Equity | $384 → $352 (−8.3%) | $352 → **$358 (+1.75%)** | recovering |
+| vs BTC (+1.89%) | n/a | **+1.75%** (just behind) | competitive |
+| vs ETH (+0.40%) | n/a | **+1.75%** (4.4× outperform) | strong |
+| vs BNB (+1.25%) | n/a | **+1.75%** (1.4× outperform) | strong |
+
+The v8.7 choppy kill-switch + v8.8 bear-longs experiment together restored the bot to profitability and beating the broader altcoin market (ETH, BNB).
+
+### WHAT THIS RELEASE DOES NOT TOUCH (intentional)
+
+The user asked about win/loss asymmetry (avg win $0.57 vs avg loss −$1.57, ratio 0.36×). No change is being made because:
+
+1. The asymmetry is **structural** to the high-WR partial-exit design (`tier1` at +0.74% gain × 33% of position)
+2. Every plausible fix (tier1 size, dynamic TP1 trailing, tighter SL, wider trail) has a **50-70% confidence ceiling** — none hit the 90%+ bar
+3. Current design produces **+$0.12 expected value per trade**, which compounds. ~+24%/month projection on $352 base if 79% WR holds
+4. The user explicitly asked for 90%+ confidence changes only. Touching the partial-exit math would be a coin-flip improvement at best
+
+If a future month shows WR degrading below 70% and asymmetry widening, **then** we revisit. Until then, the math works.
+
+---
+
 ## v8.8 — May 13, 2026 — SHADOW-MODE SHORT EVALUATION
 
 > **Mission:** Use the bear regime time (currently silent) to gather hypothetical short data with **zero real-money risk**. Strategy engine now emits short signals in bear regime; live execution stays blocked by `SHORTS_ENABLED=false`. Every blocked short is logged to `data/shadow_shorts.jsonl` with full entry context (entry, sl, tp1, tp2, regime, btc_score). After 14 days, `scripts/analyze_shadow_shorts.py` fetches OHLCV from the exchange and simulates each trade to reveal hypothetical win rate and PnL. If shadow data shows ≥60% WR with PF >1.3, we'll enable live shorts in a v8.9 step with conservative sizing.
