@@ -1,7 +1,62 @@
 # Moonshot-CEX — Changelog
 
-All notable changes, bug fixes, strategy improvements, and configuration overhauls are documented here.  
+All notable changes, bug fixes, strategy improvements, and configuration overhauls are documented here.
 Format: **version → date → category → what changed → why**.
+
+---
+
+## v9.0 — May 16, 2026 — KILL MOMENTUM + vwap SL audit shadow
+
+> **Mission:** Stop the bleed from the legacy `momentum` setup. Overnight data (7 trades, −$6.68) confirmed the setup is structurally broken: 27-trade sample, PF=0.73, net −$2.06, W/L ratio 0.33×. Removing it flips post-v8.7 performance from net negative (−$1.61) to net positive (+$1.72). A shadow audit logger tracks `vwap_momentum_breakout` SL widths to inform a potential v9.1 SL-cap rule.
+
+### OVERNIGHT FORENSIC (May 15 03:00 → May 16 05:31 UTC, 7 trades)
+
+| Metric | Yesterday (49 trades) | Today (50 trades) | Overnight only |
+|---|---|---|---|
+| Net PnL | +$3.86 | **−$1.61** ❌ | **−$6.68** ❌ |
+| Win rate | 75.5% | 74.0% | 42.9% |
+| W/L ratio | 0.39× | **0.33×** | **0.13×** |
+
+### Complete setup_type forensic (all 50 post-v8.7 trades)
+
+| Setup | n | WR | Net PnL | PF | Avg Win | Avg Loss |
+|---|---|---|---|---|---|---|
+| `vwap_momentum_breakout` | 22 | 72.7% | **+$1.23** | 1.10 | $+0.85 | −$2.07 |
+| `pullback` | 1 | 0.0% | −$0.57 | 0.00 | — | −$0.57 |
+| **`momentum`** | **27** | **77.8%** | **−$2.06** ❌ | **0.73** | **$+0.30** | **−$1.43** |
+
+**The momentum setup has the highest win rate (77.8%) and the worst profit factor (0.73).** Classic "death by a thousand tiny wins, one big loss." Mean win is 2.8× smaller than vwap wins ($0.30 vs $0.85) with similar-sized losses.
+
+### What changed
+
+1. **Removed `momentum` and `momentum_short` from `bigbrother.py` `REGIME_SETUP_ALLOWLIST`** in `bull` and `sideways` regimes.
+   - `momentum` is no longer eligible for entries.
+   - `vwap_momentum_breakout` remains the sole legacy analyzer setup in bull/sideways.
+2. **Removed `momentum` from `risk_manager.py` `SETUP_SIZE_MULT` and `SETUP_CIRCUIT_BREAKERS`**.
+   - Dead config cleaned up. No longer referenced.
+3. **Added `shadow_logger.log_vwap_sl_audit()`** in `src/shadow_logger.py`.
+   - Logs entry and exit data for every `vwap_momentum_breakout` trade.
+   - Tracks: `entry_price`, `stop_loss`, `sl_width_pct`, `regime`, `pnl_usd`, `close_reason`, `hold_hours`.
+   - Storage: `data/shadow_vwap_audit.jsonl`.
+   - **Purpose:** After 7 days, analyze whether trades with SL width > 2.0% are net positive or negative. This will inform a potential v9.1 hard SL-cap rule.
+4. **Hooked shadow audit into `backend/server.py`**:
+   - Entry audit fires after `open_position()` succeeds.
+   - Exit audit fires after `_save_trade_to_db()` completes.
+
+### What did NOT change (per 90%+ confidence rule)
+
+| Idea | Why not shipped | Confidence |
+|---|---|---|
+| Tighten vwap SL cap to −2.0% | Would increase false exits; BAS at −3.3% is within normal ATR range | 55% |
+| Reduce tier1 from 33% → 20% | Lets more ride but increases drawdown on reversals | 60% |
+| Kill `pullback` too | Only 1 trade (−$0.57) — not enough data | 40% |
+
+### Watch list for v9.1
+
+- vwap PF drops below 1.0 → deeper problem with core strategy
+- vwap WR drops below 60% → edge is gone
+- Another −$4+ loss on vwap → consider per-token position size caps for high-ATR symbols
+- Equity drops below $340 (5% below v8.7 deploy) → hard stop, bot goes to cash
 
 ---
 

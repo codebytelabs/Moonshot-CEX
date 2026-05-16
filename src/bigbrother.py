@@ -108,15 +108,11 @@ REGIME_SETUP_ALLOWLIST = {
     # indecision is dangerous — trades shadow-prove this caution is correct).
     "bull": {
         "breakout",
-        "momentum",
-        "momentum_short",
         "pullback",
         "vwap_momentum_breakout",
     },
     "sideways": {
         "breakout",
-        "momentum",
-        "momentum_short",
         "pullback",
         "vwap_momentum_breakout",
     },

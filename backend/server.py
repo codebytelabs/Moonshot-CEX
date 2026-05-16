@@ -1840,7 +1840,7 @@ async def _run_cycle():
         if _direction == "short" and not _shorts_enabled:
             trace["steps"].append(f"shadow_short:{symbol}")
             try:
-                from src.shadow_logger import log_short_signal
+                from src.shadow_logger import log_short_signal, log_vwap_sl_audit
                 log_short_signal(
                     symbol=symbol,
                     setup=setup,
@@ -1990,6 +1990,18 @@ async def _run_cycle():
             )
             available_cash_usd -= _cash_committed
             await _save_position_to_db(pos)
+            # v9.0 SHADOW: audit vwap SL width for potential v9.1 cap rule
+            try:
+                log_vwap_sl_audit(
+                    symbol=symbol,
+                    setup_type=setup.get("setup_type", ""),
+                    entry_price=float(setup.get("entry_price", 0) or setup.get("entry", 0)),
+                    stop_loss=float(setup.get("stop_loss", 0) or 0),
+                    regime=STATE.get("regime", "sideways"),
+                    event="entry",
+                )
+            except Exception as _audit_err:
+                logger.debug(f"[ShadowVWAP] entry audit error: {_audit_err}")
             # Register with strategy manager so exit logic uses correct strategy rules
             _strat_name = setup.get("strategy", "")
             if _strategy_manager and _strat_name:
@@ -2028,6 +2040,21 @@ async def _run_cycle():
             STATE["total_pnl_usd"] += pnl
             STATE["day_pnl_usd"] += pnl
             await _save_trade_to_db(exit_result)
+            # v9.0 SHADOW: audit vwap SL width outcome for potential v9.1 cap rule
+            try:
+                log_vwap_sl_audit(
+                    symbol=exit_result.get("symbol", ""),
+                    setup_type=exit_result.get("setup_type", ""),
+                    entry_price=float(exit_result.get("entry_price", 0) or 0),
+                    stop_loss=float(exit_result.get("stop_loss", 0) or 0),
+                    regime=exit_result.get("regime", STATE.get("regime", "sideways")),
+                    event="exit",
+                    pnl_usd=float(exit_result.get("pnl_usd") or 0),
+                    close_reason=exit_result.get("close_reason", ""),
+                    hold_hours=float(exit_result.get("hold_time_hours", 0) or 0),
+                )
+            except Exception as _audit_err:
+                logger.debug(f"[ShadowVWAP] exit audit error: {_audit_err}")
             # Unregister from strategy manager
             _exit_sym = exit_result.get("symbol", "")
             if _strategy_manager and _exit_sym:

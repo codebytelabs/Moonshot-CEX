@@ -282,46 +282,20 @@ def test_setup_circuit_breaker_covers_bb_mean_reversion():
     assert "setup_circuit_breaker:bb_mean_reversion" in reason
 
 
-def test_setup_size_mult_halves_momentum():
-    """legacy 'momentum' setup went 2W/4L (PF=0.65) in 24h → half-size."""
+def test_setup_size_mult_momentum_removed():
+    """v9.0: legacy 'momentum' removed from allowlist — no longer in size table."""
     from src.risk_manager import SETUP_SIZE_MULT
 
-    assert SETUP_SIZE_MULT.get("momentum") == 0.5
+    assert SETUP_SIZE_MULT.get("momentum") is None
     rm = make_rm()
-    assert rm.get_effective_setup_size_multiplier("momentum") == 0.5
+    assert rm.get_effective_setup_size_multiplier("momentum") == 1.0  # default
 
 
-def test_setup_circuit_breaker_covers_momentum():
-    """Losing streak on legacy 'momentum' must trigger a per-setup pause."""
+def test_setup_circuit_breaker_momentum_removed():
+    """v9.0: legacy 'momentum' removed from allowlist — no circuit breaker exists."""
     from src.risk_manager import SETUP_CIRCUIT_BREAKERS
 
-    cfg = SETUP_CIRCUIT_BREAKERS.get("momentum")
-    assert cfg is not None
-    assert cfg["window"] == 5
-    assert cfg["max_wr"] == 0.20
-    assert cfg["pause_minutes"] == 120
-
-    rm = make_rm(
-        consecutive_loss_threshold=99,
-        daily_loss_limit_pct=0.50,
-        initial_equity=10_000.0,
-    )
-    for _ in range(5):
-        rm.record_trade(
-            pnl_usd=-10.0,
-            pnl_pct=-0.001,
-            r_multiple=-0.5,
-            setup_type="momentum",
-        )
-    assert rm._setup_pause_until.get("momentum", 0) > time.time()
-    allowed, reason = rm.can_open_position(
-        current_equity=9_950.0,
-        open_count=0,
-        current_exposure_usd=0.0,
-        setup_type="momentum",
-    )
-    assert allowed is False
-    assert "setup_circuit_breaker:momentum" in reason
+    assert SETUP_CIRCUIT_BREAKERS.get("momentum") is None
 
 
 def test_setup_size_mult_boosts_vwap_momentum_breakout():

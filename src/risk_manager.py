@@ -84,15 +84,14 @@ SETUP_SIZE_MULT: dict[str, float] = {
     # recovers; CHIRON can promote a better multiplier once data supports it.
     "ema_ribbon_pullback": 0.5,
     # Live data (last 24h in bull regime): 0W/3L, -$33.71, 0% WR.
-    # Squeeze breakouts are regime-specific; in bull they trigger false breaks.
+    # False breakouts from squeeze signals in bull; pause to stop the bleed.
     "bb_squeeze_breakout": 0.5,
     # Live data (last 24h in bull regime): 0W/1L, -$8.99, 0% WR.
     # Mean reversion fights the trend in bull — should be zero-weight there.
     "bb_mean_reversion": 0.5,
-    # v7.8.2c: Legacy analyzer 'momentum' setup. Live 24h: 2W/4L, -$36.30,
-    # PF=0.65, 33% WR. Half-size until it earns its way back to full.
-    "momentum": 0.5,
-    # v7.8.2c: Only setup with positive expectancy in 24h data.
+    # v9.0: Legacy 'momentum' removed from allowlist (bigbrother.py).
+    # 27-trade sample: PF=0.73, net -$2.06. No longer eligible for entries.
+    # v7.8.2c: vwap_momentum_breakout — only setup with positive expectancy.
     # 2W/1L, +$47.48, PF=2.62, 66.7% WR. Modest boost (1.15x) given small
     # sample; CHIRON can promote higher once sample grows. Clamp is 1.25x.
     "vwap_momentum_breakout": 1.15,
@@ -113,9 +112,9 @@ SETUP_CIRCUIT_BREAKERS: dict[str, dict] = {
     # Live data (last 24h in bull regime): 0W/1L, -$8.99, 0% WR.
     # Mean reversion fighting the bull trend; pause until regime shifts.
     "bb_mean_reversion": {"window": 5, "max_wr": 0.20, "pause_minutes": 120},
-    # v7.8.2c: Legacy 'momentum' setup. Live 24h: 2W/4L, PF=0.65.
-    # Not as bad as 0% WR setups; use 20% floor so only bad streaks pause it.
-    "momentum": {"window": 5, "max_wr": 0.20, "pause_minutes": 120},
+    # v9.0: Legacy 'momentum' removed from allowlist (bigbrother.py).
+    # 27-trade sample: PF=0.73, net -$2.06. No longer eligible for entries.
+    # "momentum": {"window": 5, "max_wr": 0.20, "pause_minutes": 120},
 }
 
 
