@@ -221,9 +221,26 @@ class Settings(BaseSettings):
     memory_dir: str = Field(default="data/memory", alias="MEMORY_DIR")
     sessions_db_path: str = Field(default="data/sessions.db", alias="SESSIONS_DB_PATH")
     chiron_skill_writer: bool = Field(default=False, alias="CHIRON_SKILL_WRITER")
-    shadow_engines_enabled: bool = Field(default=False, alias="SHADOW_ENGINES_ENABLED")
+    shadow_engines_enabled: bool = Field(default=True, alias="SHADOW_ENGINES_ENABLED")  # v9.1: enabled by default for RS/carry shadow logging
     carry_min_apr: float = Field(default=0.20, alias="CARRY_MIN_APR")
     regime_oracle_version: str = Field(default="v1", alias="REGIME_ORACLE_VERSION")
+
+    # ── v9.1 Funding Gate (Rec #2) ───────────────────────────────────────────
+    # Maximum funding APR before entry is blocked (crowded = stop-hunt risk).
+    # 40% APR = 0.000365 per 8h. Previous threshold was 164% APR (0.0015/8h) — too loose.
+    funding_max_apr: float = Field(default=0.40, alias="FUNDING_MAX_APR")
+
+    # ── v9.1 VWAP SL Cap (Rec #1) ────────────────────────────────────────────
+    # Hard stop-loss ceiling for VWAP momentum breakout trades.
+    # Avg loss was -$2.07; capping at -2.0% trims outlier losses.
+    vwap_max_sl_pct: float = Field(default=-2.0, alias="VWAP_MAX_SL_PCT")
+
+    # ── v9.1 Nightly Postmortem (Rec #8) ─────────────────────────────────────
+    postmortem_enabled: bool = Field(default=True, alias="POSTMORTEM_ENABLED")
+    # How many recent trades to evaluate in the walk-forward check
+    postmortem_wf_lookback_trades: int = Field(default=20, alias="POSTMORTEM_WF_LOOKBACK_TRADES")
+    # Minimum win rate gate: below this triggers circuit-breaker alert
+    postmortem_min_wr_gate: float = Field(default=0.55, alias="POSTMORTEM_MIN_WR_GATE")
 
     # ── Timing ──────────────────────────────────────────────────────────────
     cycle_interval_seconds: int = Field(default=30, alias="SWARM_CYCLE_INTERVAL_SECONDS")

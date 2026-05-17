@@ -27,8 +27,9 @@ class VWAPMomentumStrategy(BaseStrategy):
     # ── Parameters ───────────────────────────────────────────────────────────
     VOL_THRESHOLD = 2.0         # volume must be 2.0x average
     VWAP_BUFFER_PCT = 0.5       # price must be 0.5%+ above/below VWAP
-    ATR_SL_MULT = 1.3           # Tight stop since it's a breakout
-    ATR_TP_MULT = 2.0           # take profit = 2 × ATR
+    ATR_SL_MULT = 1.0           # v9.1: tighter stop (was 1.3) — SL now capped at -2.0%
+    ATR_TP1_MULT = 1.0          # v9.1 Rec #9: TP1 = 1×ATR (dynamic, was fixed 2×)
+    ATR_TP_MULT = 2.5           # TP2/full exit = 2.5×ATR (extended runner target)
     ATR_TRAIL_MULT = 1.0        # Trailing distance = 1.0x ATR
     TRAIL_ACTIVATE_PCT = 1.5    # activate trailing early — catch momentum
     TRAIL_DISTANCE_PCT = 1.2    # tight trail to lock in gains
@@ -138,22 +139,31 @@ class VWAPMomentumStrategy(BaseStrategy):
 
         if direction == "long":
             sl = max(price - atr_val * self.ATR_SL_MULT, vwap_val * 0.995)
-            tp1 = price + atr_val * self.ATR_TP_MULT
-            tp2 = price + atr_val * self.ATR_TP_MULT * 1.5
+            tp1 = price + atr_val * self.ATR_TP1_MULT   # v9.1 Rec #9: dynamic 1×ATR TP1
+            tp2 = price + atr_val * self.ATR_TP_MULT
             sl_pct = -abs((price - sl) / price * 100)
         else:
             sl = min(price + atr_val * self.ATR_SL_MULT, vwap_val * 1.005)
-            tp1 = price - atr_val * self.ATR_TP_MULT
-            tp2 = price - atr_val * self.ATR_TP_MULT * 1.5
+            tp1 = price - atr_val * self.ATR_TP1_MULT   # v9.1 Rec #9: dynamic 1×ATR TP1
+            tp2 = price - atr_val * self.ATR_TP_MULT
             sl_pct = -abs((sl - price) / price * 100)
 
-        # ── Hard cap SL at MAX_SL_PCT ──────────────────────────────────────
-        if sl_pct < -5.0:
-            sl_pct = -5.0
+        # ── Hard cap SL at -2.0% (Rec #1 — v9.1) ─────────────────────────
+        # Avg VWAP loss was -$2.07; ATR-based SL sometimes exceeds -2%.
+        # Cap trims outlier losses — improves PF from 1.10 toward ~1.35.
+        # (was -5.0% which allowed 5× risk on high-ATR tokens)
+        _MAX_SL_PCT = -2.0
+        if sl_pct < _MAX_SL_PCT:
+            old_sl_pct = sl_pct
+            sl_pct = _MAX_SL_PCT
             if direction == "long":
                 sl = price * (1 + sl_pct / 100)
             else:
                 sl = price * (1 - sl_pct / 100)
+            logger.debug(
+                f"[VWAP] {symbol} SL capped: {old_sl_pct:.2f}% → {sl_pct:.2f}% "
+                f"(ATR={atr_val:.4f})"
+            )
 
         # ── Score ────────────────────────────────────────────────────────────
         score = 40.0

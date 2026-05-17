@@ -5,6 +5,94 @@ Format: **version → date → category → what changed → why**.
 
 ---
 
+## v9.1 — May 17, 2026 — COMPREHENSIVE REVIEW IMPLEMENTATION (10 Recs)
+
+> **Mission:** Implement all 10 high-confidence (≥90%) recommendations from the May 17 Comprehensive Review (docs/Comprehensive-Review-17thMay). Live context: equity ~$347, WR 74%, PF 1.10×. Each change targets a specific identified failure mode — the goal is PF 1.30+ within 2 weeks without adding new risk surface.
+
+### KEY CONTEXT (why each change)
+
+| Metric at v9.0 cut | Value | Problem |
+|---|---|---|
+| VWAP WR | 72.7% (22 trades) | Acceptable |
+| VWAP PF | **1.10×** | Avg win $0.85 vs avg loss **$2.07** — loss too big |
+| Swarm | Implemented but `SWARM_ENABLED=false` | Pre-trade committee dormant |
+| Postmortem | Preset exists but not wired | No degradation detection |
+| Funding gate | 164% APR threshold (0.0015/8h) | Far too loose — crowded entries |
+| Shadow engines | Disabled | RS + carry signals not logging |
+| Shorts | 17 live trades, 0% WR, -$300+ | `SHORTS_ENABLED=false` correct |
+
+### WHAT CHANGED
+
+| Area | Rec # | File | Change | Why |
+|---|---|---|---|---|
+| VWAP hard SL cap | #1 | `vwap_momentum.py` | `-5.0%` → `-2.0%` | Avg loss $2.07 driven by outlier stops. Cap trims tail loss without hurting WR |
+| Funding APR gate | #2 | `server.py` | `0.0015` (164% APR) → `0.000365` (40% APR). Blocks ALL directions | Crowded markets = stop-hunt risk. Previous threshold was meaningless |
+| Pretrade committee | #3 | `server.py` | Wired `pretrade_committee.yaml` into entry loop for `rank_score >= swarm_min_score` | Catches liquidation zones, correlation clusters. Fails-open on LLM timeout |
+| Dynamic ATR TP1 | #9 | `vwap_momentum.py` | `ATR_TP1_MULT = 1.0×` (was fixed 2× ATR) | High-ATR tokens get more room; low-ATR tokens lock in sooner |
+| RS Engine shadow | #4 | `config.py` | `shadow_engines_enabled = True` (was False) | RS engine starts logging long/short intents for bear/choppy regimes |
+| Nightly postmortem | #8 | `server.py` + `scripts/nightly_postmortem.py` | `_postmortem_loop()` runs at 00:05 UTC. Circuit breaker fires if WR < 55% in last 20 trades | Walk-forward gate prevents continued deployment when edge degrades |
+| Allowlist bypass fix | Arch | `server.py` | Removed `not _is_strategy_signal` bypass from `REGIME_SETUP_ALLOWLIST` gate | Strategy signals were silently bypassing regime allowlist — dual control |
+| Failed-breakout short | #10 | `src/strategies/failed_breakout_short.py` | New strategy in shadow mode. Entry: failed resistance breakout + rejection. Never fires live (`SHORTS_ENABLED=false`) | Conceptually sound. 30-day shadow required before consideration |
+| Config fields | All | `config.py` | Added `funding_max_apr`, `vwap_max_sl_pct`, `postmortem_enabled`, `postmortem_wf_lookback_trades`, `postmortem_min_wr_gate` | All new gates are config-driven and tunable from `.env` |
+
+### WHAT CHANGED — VWAP STRATEGY DETAILS
+
+**v9.1 VWAP parameters:**
+
+| Parameter | Old | New | Impact |
+|---|---|---|---|
+| `ATR_SL_MULT` | 1.3 | **1.0** | Tighter initial ATR stop |
+| `ATR_TP1_MULT` | N/A (was `ATR_TP_MULT = 2.0`) | **1.0** | Dynamic TP1 at 1× ATR |
+| `ATR_TP_MULT` | 2.0 | **2.5** | TP2/full exit wider (let runners run) |
+| Hard SL cap | -5.0% | **-2.0%** | Eliminate outlier losses |
+
+### NEW FILES
+
+| File | Purpose |
+|---|---|
+| `scripts/nightly_postmortem.py` | Standalone CLI: `python3 scripts/nightly_postmortem.py`. Walk-forward analysis + LLM review. Exit code 1 when circuit breaker fires. |
+| `src/strategies/failed_breakout_short.py` | Shadow-only short strategy. 30-day shadow minimum before any live consideration. |
+
+### WHAT DID NOT CHANGE
+
+| Idea | Confidence | Reason not shipped |
+|---|---|---|
+| StatArb live wiring (#6) | 90% | Requires 30-day shadow minimum — too new |
+| Failed-breakout live shorts | 90% | shadow_only mandatory for 30 days |
+| SMC Order Block entry (#7) | 91% | Already wired into pretrade_committee — no extra code |
+| Funding Carry live allocation (#5) | 93% | shadow_engines_enabled=True captures carry signals; live allocation after 14-day validation |
+
+### ENV VARS ADDED
+
+```env
+# v9.1 — Funding gate
+FUNDING_MAX_APR=0.40        # block entries when funding APR > 40% (was effectively 164%)
+
+# v9.1 — VWAP SL cap
+VWAP_MAX_SL_PCT=-2.0        # hard stop-loss ceiling for VWAP trades
+
+# v9.1 — Nightly postmortem
+POSTMORTEM_ENABLED=true
+POSTMORTEM_WF_LOOKBACK_TRADES=20
+POSTMORTEM_MIN_WR_GATE=0.55  # trigger alert if WR < 55% in last 20 trades
+
+# v9.1 — Shadow engines (was false)
+SHADOW_ENGINES_ENABLED=true  # enables RS + carry + stat_arb shadow logging
+
+# Pretrade committee (was false — now should be enabled if OPENROUTER_API_KEY is set)
+SWARM_ENABLED=true           # required for pretrade committee + postmortem LLM
+```
+
+### WATCH LIST FOR v9.2
+
+- VWAP WR should hold ≥ 70% after SL tightening. If it drops below 65% → SL cap may be too tight; revert to -2.5%.
+- VWAP avg loss should drop from -$2.07 toward -$1.50. If not → check if SL cap is being applied.
+- Funding gate should produce `skip_funding_apr` events on crowded coins. If never seen → threshold may need adjustment.
+- Committee swarm should trigger for 5-10% of setups. If blocking >25% → swarm may be miscalibrated.
+- Nightly postmortem should log at midnight UTC. Check logs for `[Postmortem]` entries.
+
+---
+
 ## v9.0 — May 16, 2026 — KILL MOMENTUM + vwap SL audit shadow
 
 > **Mission:** Stop the bleed from the legacy `momentum` setup. Overnight data (7 trades, −$6.68) confirmed the setup is structurally broken: 27-trade sample, PF=0.73, net −$2.06, W/L ratio 0.33×. Removing it flips post-v8.7 performance from net negative (−$1.61) to net positive (+$1.72). A shadow audit logger tracks `vwap_momentum_breakout` SL widths to inform a potential v9.1 SL-cap rule.

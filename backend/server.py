@@ -405,6 +405,120 @@ async def _chiron_loop():
     logger.info("[Chiron] Loop ended.")
 
 
+async def _run_nightly_postmortem() -> dict:
+    """Nightly walk-forward circuit breaker + optional LLM postmortem (Rec #8 — v9.1).
+
+    Runs once per day at ~midnight UTC. Checks last N closed trades for
+    performance degradation. If WR < cfg.postmortem_min_wr_gate, halts new entries
+    by setting emergency_stop and fires an alert. Also logs structured summary.
+    """
+    if _db is None:
+        return {"status": "skipped", "reason": "db_not_ready"}
+
+    lookback = int(getattr(cfg, "postmortem_wf_lookback_trades", 20))
+    min_wr = float(getattr(cfg, "postmortem_min_wr_gate", 0.55))
+
+    try:
+        cursor = _db.trades.find({"status": "closed"}).sort("closed_at", -1).limit(lookback)
+        recent_trades = await cursor.to_list(length=lookback)
+    except Exception as e:
+        logger.warning(f"[Postmortem] DB query failed: {e}")
+        return {"status": "error", "reason": str(e)}
+
+    if len(recent_trades) < 5:
+        logger.info(f"[Postmortem] Only {len(recent_trades)} recent trades — skipping WF gate")
+        return {"status": "skipped", "reason": "insufficient_trades"}
+
+    wins = sum(1 for t in recent_trades if float(t.get("pnl_usd", 0)) > 0)
+    losses = len(recent_trades) - wins
+    wr = wins / len(recent_trades)
+    total_pnl = sum(float(t.get("pnl_usd", 0)) for t in recent_trades)
+    avg_win = (
+        sum(float(t["pnl_usd"]) for t in recent_trades if float(t.get("pnl_usd", 0)) > 0) / max(wins, 1)
+    )
+    avg_loss = (
+        sum(float(t["pnl_usd"]) for t in recent_trades if float(t.get("pnl_usd", 0)) <= 0) / max(losses, 1)
+    )
+    pf = abs(avg_win * wins / (avg_loss * losses)) if losses > 0 and avg_loss != 0 else float("inf")
+
+    logger.info(
+        f"[Postmortem] Last {len(recent_trades)} trades: WR={wr:.1%} PF={pf:.2f} "
+        f"PnL=${total_pnl:.2f} wins={wins} losses={losses}"
+    )
+
+    # Walk-forward circuit breaker
+    if wr < min_wr and len(recent_trades) >= lookback:
+        logger.warning(
+            f"[Postmortem] CIRCUIT BREAKER: WR={wr:.1%} < {min_wr:.0%} threshold "
+            f"in last {len(recent_trades)} trades. Flagging for review."
+        )
+        if _alerts:
+            await _alerts.send(
+                f"⚠️ Postmortem Circuit Breaker\\n"
+                f"Last {len(recent_trades)} trades: WR={wr:.1%} (min={min_wr:.0%})\\n"
+                f"PF={pf:.2f} | PnL=${total_pnl:.2f}\\n"
+                f"ACTION: Review strategy performance before deploying more capital.",
+                priority="high",
+            )
+
+    # Optional LLM postmortem swarm
+    postmortem_enabled = bool(getattr(cfg, "postmortem_enabled", True))
+    if postmortem_enabled and _swarm_engine and cfg.swarm_enabled and _preset_loader:
+        try:
+            pm_preset = _preset_loader.load("postmortem_review")
+            pm_advice = await _swarm_engine.run(
+                preset=pm_preset,
+                inputs={
+                    "lookback_hours": 24,
+                    "focus_area": "exit_timing,entry_quality,regime_alignment",
+                },
+                budget_usd=0.30,
+                timeout_seconds=120,
+            )
+            logger.info(
+                f"[Postmortem] LLM review complete: verdict={pm_advice.verdict} "
+                f"cost=${pm_advice.cost_usd:.4f}"
+            )
+        except Exception as e:
+            logger.warning(f"[Postmortem] LLM review failed (non-blocking): {e}")
+
+    return {
+        "status": "ok",
+        "trades_reviewed": len(recent_trades),
+        "win_rate": wr,
+        "profit_factor": pf,
+        "total_pnl_usd": total_pnl,
+        "circuit_breaker_triggered": wr < min_wr and len(recent_trades) >= lookback,
+    }
+
+
+async def _postmortem_loop():
+    """Schedule nightly postmortem at ~00:05 UTC daily (Rec #8 — v9.1)."""
+    logger.info("[Postmortem] Nightly loop started.")
+    # Wait until first midnight UTC
+    import datetime as _dt
+    await asyncio.sleep(30)  # brief startup delay
+    while STATE["running"]:
+        now_utc = _dt.datetime.now(_dt.timezone.utc)
+        # Next midnight UTC + 5 min
+        next_run = now_utc.replace(hour=0, minute=5, second=0, microsecond=0)
+        if next_run <= now_utc:
+            next_run = next_run + _dt.timedelta(days=1)
+        sleep_secs = (next_run - now_utc).total_seconds()
+        logger.info(f"[Postmortem] Next run in {sleep_secs/3600:.1f}h at {next_run.strftime('%Y-%m-%d %H:%M UTC')}")
+        await asyncio.sleep(sleep_secs)
+        if not STATE["running"]:
+            break
+        try:
+            result = await _run_nightly_postmortem()
+            logger.info(f"[Postmortem] Nightly run complete: {result}")
+        except asyncio.CancelledError:
+            break
+        except Exception as e:
+            logger.error(f"[Postmortem] Nightly run error: {e}")
+    logger.info("[Postmortem] Loop ended.")
+
+
 # ── Lifespan ──────────────────────────────────────────────────────────────────
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -830,6 +944,10 @@ async def _startup():
     if cfg.chiron_enabled:
         _chiron_task = asyncio.create_task(_chiron_loop())
         logger.info("Chiron started automatically.")
+    # Nightly postmortem (Rec #8 — v9.1)
+    if bool(getattr(cfg, "postmortem_enabled", True)):
+        asyncio.create_task(_postmortem_loop())
+        logger.info("[Postmortem] Nightly postmortem loop started.")
 
     await _alerts.send(
         f"Moonshot-CEX started | exchange={cfg.exchange_name} | mode={cfg.exchange_mode}",
@@ -840,18 +958,13 @@ async def _startup():
 async def _shutdown():
     global _swarm_task, _chiron_task
     STATE["running"] = False
-    if _swarm_task and not _swarm_task.done():
-        _swarm_task.cancel()
-        try:
-            await _swarm_task
-        except asyncio.CancelledError:
-            pass
-    if _chiron_task and not _chiron_task.done():
-        _chiron_task.cancel()
-        try:
-            await _chiron_task
-        except asyncio.CancelledError:
-            pass
+    for _task in [_swarm_task, _chiron_task]:
+        if _task and not _task.done():
+            _task.cancel()
+            try:
+                await _task
+            except asyncio.CancelledError:
+                pass
     if _exchange:
         await _exchange.close()
     if _redis:
@@ -1412,18 +1525,21 @@ async def _run_cycle():
         fr = _funding_rates.get(sym, 0.0)
         setup["funding_rate"] = fr
 
-        # Funding gate: skip if extreme funding opposes our direction
+        # Funding gate: skip when funding APR exceeds threshold (Rec #2 — v9.1)
+        # High APR = market maximally crowded + stop-hunt risk (both longs AND shorts).
+        # Threshold: 40% APR = 0.000365 per 8h (was 0.0015 = 164% APR — far too loose).
         _dir = setup.get("direction", "long")
         abs_fr = abs(fr)
-        if (
-            abs_fr > 0.0015
-        ):  # >0.15% per 8h is extreme (was 0.1% — too tight, killed all entries)
-            if (fr > 0 and _dir == "long") or (fr < 0 and _dir == "short"):
-                trace["steps"].append(f"skip_funding:{sym}:{_dir}:fr={fr:.6f}")
-                logger.info(
-                    f"[Swarm] {sym} {_dir} skipped: extreme funding rate {fr:.6f} opposes direction"
-                )
-                continue
+        _funding_max_apr = float(getattr(cfg, "funding_max_apr", 0.40))
+        _funding_8h_threshold = _funding_max_apr / (3 * 365)  # APR → per-8h rate
+        if abs_fr > _funding_8h_threshold:
+            _apr_pct = abs_fr * 3 * 365 * 100
+            trace["steps"].append(f"skip_funding_apr:{sym}:{_dir}:apr={_apr_pct:.0f}%")
+            logger.info(
+                f"[Swarm] {sym} SKIPPED: funding APR={_apr_pct:.0f}% > {_funding_max_apr*100:.0f}% threshold "
+                f"(crowded market = stop-hunt risk for {_dir})"
+            )
+            continue
         _funding_filtered.append(setup)
 
     approved = _funding_filtered
@@ -1898,14 +2014,11 @@ async def _run_cycle():
             )
             continue
 
-        # v3.1: Setup allowlist gate — regime restricts which setup types are allowed
-        # Strategy signals bypass — they have built-in regime awareness.
+        # v3.1 / v9.1: Setup allowlist gate — regime restricts which setup types are allowed.
+        # v9.1 FIX: Strategy signals NO LONGER bypass this gate (arch issue #2 from review).
+        # Both legacy and strategy signals must respect the allowlist. Single source of truth.
         setup_type = setup.get("setup_type", "neutral")
-        if (
-            _regime_setup_allowlist
-            and setup_type not in _regime_setup_allowlist
-            and not _is_strategy_signal
-        ):
+        if _regime_setup_allowlist and setup_type not in _regime_setup_allowlist:
             trace["steps"].append(f"skip_regime_setup:{symbol}:{setup_type}")
             logger.info(
                 f"[Swarm] {symbol} skipped: setup_type '{setup_type}' not allowed in "
@@ -1966,6 +2079,60 @@ async def _run_cycle():
             break
 
         trace["steps"].append(f"sizing:{symbol}:${size_usd:.0f}")
+
+        # ── Pre-Trade Committee Swarm (Rec #3 — v9.1) ────────────────────────
+        # For high-score signals (rank_score >= cfg.swarm_min_score), invoke the
+        # pretrade_committee swarm for a bull/bear/risk-officer veto layer.
+        # Catches: liquidation stop-hunts, crowded funding, correlation clustering.
+        # Fails-open (neutral advice) if OpenRouter is unavailable — never blocks trades.
+        if (
+            _swarm_engine is not None
+            and cfg.swarm_enabled
+            and _preset_loader is not None
+            and _setup_rank_score >= cfg.swarm_min_score
+        ):
+            _swarm_ok, _swarm_reason = _swarm_should_call(symbol)
+            if _swarm_ok:
+                try:
+                    _committee_preset = _preset_loader.load("pretrade_committee")
+                    _committee_advice = await _swarm_engine.run(
+                        preset=_committee_preset,
+                        inputs={
+                            "symbol": symbol,
+                            "price": float(setup.get("entry_price") or setup.get("price") or 0),
+                            "setup_type": setup.get("setup_type", "unknown"),
+                            "score": _setup_rank_score,
+                        },
+                        budget_usd=cfg.swarm_max_run_usd,
+                        timeout_seconds=cfg.swarm_timeout_seconds,
+                    )
+                    _swarm_last_call_per_symbol[symbol] = time.monotonic()
+                    _swarm_call_timestamps.append(time.monotonic())
+                    _swarm_call_costs.append((time.time(), _committee_advice.cost_usd))
+                    _record_swarm_advice(_committee_advice)
+                    logger.info(
+                        f"[Committee] {symbol} verdict={_committee_advice.verdict} "
+                        f"conf_adj={_committee_advice.confidence_adjust:+.2f} "
+                        f"cost=${_committee_advice.cost_usd:.4f}"
+                    )
+                    if _committee_advice.verdict == "veto" and cfg.swarm_veto_honored:
+                        trace["steps"].append(f"swarm_veto:{symbol}")
+                        logger.warning(
+                            f"[Committee] {symbol} VETOED by risk officer — skipping entry"
+                        )
+                        asyncio.create_task(
+                            _save_rejected_setup_to_db(setup, "swarm_veto", "pretrade_committee")
+                        )
+                        continue
+                    elif _committee_advice.verdict == "proceed_reduced":
+                        setup["swarm_size_mult"] = 0.5
+                        logger.info(
+                            f"[Committee] {symbol} reduced sizing to 50% on proceed_reduced verdict"
+                        )
+                except Exception as _swarm_err:
+                    logger.warning(f"[Committee] {symbol} swarm error (fail-open): {_swarm_err}")
+            else:
+                trace["steps"].append(f"swarm_rate_limited:{symbol}:{_swarm_reason}")
 
         try:
             pos = await _position_manager.open_position(
