@@ -983,6 +983,14 @@ class PositionManager:
 
         # Trailing stop management
         if pnl_pct >= trail_activate:
+            # v9.3: seed trailing_stop floor from stop_loss so trail comparisons
+            # always use the highest locked stop (BE ratchet / profit ratchet may
+            # have raised stop_loss above trailing_stop since last tick).
+            if pos.side == "long" and (pos.trailing_stop is None or pos.stop_loss > pos.trailing_stop):
+                pos.trailing_stop = pos.stop_loss
+            elif pos.side == "short" and pos.stop_loss > 0 and (pos.trailing_stop is None or pos.stop_loss < pos.trailing_stop):
+                pos.trailing_stop = pos.stop_loss
+
             _old_trail = pos.trailing_stop
             if pos.side == "short":
                 # Short: trail ABOVE lowest price
@@ -1002,6 +1010,10 @@ class PositionManager:
                     pos.trailing_stop = trail_price
             # Update exchange-side SL to follow the trailing stop
             if pos.trailing_stop != _old_trail and pos.trailing_stop is not None:
+                logger.info(
+                    f"[PM] Trailing stop raised {pos.symbol}: {_old_trail:.6f} → {pos.trailing_stop:.6f} "
+                    f"(high={pos.highest_price:.6f} dist={trail_dist:.1f}% pnl={pnl_pct:+.2f}%)"
+                )
                 await self._update_exchange_sl(pos, pos.trailing_stop)
 
         # ── Exit checks ──────────────────────────────────────────────────
