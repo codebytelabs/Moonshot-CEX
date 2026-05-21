@@ -289,7 +289,7 @@ class PositionManager:
             if order:
                 pos.exchange_sl_order_id = order.get("id")
         except Exception as e:
-            logger.debug(f"[PM] Could not update exchange SL for {pos.symbol}: {e}")
+            logger.warning(f"[PM] Failed to update exchange SL for {pos.symbol}: {e}")
 
     async def _reconcile_exit_from_fills(
         self, pos: Position, fallback_price: float
@@ -898,7 +898,7 @@ class PositionManager:
             _mfe_pct = 100.0 * (pos.highest_price - pos.entry_price) / pos.entry_price
             if _mfe_pct >= 0.5:
                 _be_stop = pos.entry_price * 0.998
-                _safe_gap = 1.002  # new SL must be >0.2% below current price
+                _safe_gap = 1.001  # new SL must be >0.1% below current price
                 if _be_stop > pos.stop_loss and current_price > _be_stop * _safe_gap:
                     logger.info(
                         f"[PM] Early BE ratchet {pos.symbol} (+{_mfe_pct:.2f}% MFE)"
@@ -909,7 +909,7 @@ class PositionManager:
             _mfe_pct = 100.0 * (pos.entry_price - pos.lowest_price) / pos.entry_price
             if _mfe_pct >= 0.5:
                 _be_stop = pos.entry_price * 1.002
-                _safe_gap = 0.998  # new SL must be >0.2% above current price
+                _safe_gap = 0.999  # new SL must be >0.1% above current price
                 if _be_stop < pos.stop_loss and pos.stop_loss > 0 and current_price < _be_stop * _safe_gap:
                     logger.info(
                         f"[PM] Early BE ratchet {pos.symbol} (+{_mfe_pct:.2f}% MFE)"
@@ -981,18 +981,25 @@ class PositionManager:
                     min(pos.stop_loss, dynamic_sl) if pos.stop_loss > 0 else dynamic_sl
                 )
 
-        # ── Two-phase trailing stop ───────────────────────────────────────────
-        # Phase 1 — stop is at or below entry (position still at risk):
-        #   Use normal trail_activate threshold and full trail_dist.
-        #   Wide distance keeps the position alive through normal volatility.
-        # Phase 2 — stop is locked ABOVE entry (can't lose anymore):
-        #   Bypass trail_activate and tighten trail to 30% of normal distance.
-        #   Tight distance locks in maximum profit as the winner runs.
+        # ── Multi-phase trailing stop ─────────────────────────────────────────
+        # Phase 1 — stop ≤ entry (position still at risk):
+        #   Full trail_dist, only activates after trail_activate threshold.
+        # Phase 2 — stop > entry (can't lose, stop locked above entry):
+        #   trail_dist × 0.30, bypass activate. Tight but not aggressive yet.
+        # Phase 3 — tier1 partial exit just fired (handled in tier1 block above):
+        #   trail_dist × 0.15 applied immediately at tier1 trigger.
+        # Phase 4 — tier2 done (50%+ of position banked):
+        #   trail_dist × 0.15, ultra-tight. Chase the remaining runner hardest.
         _stop_above_entry = (
             (pos.side == "long" and pos.stop_loss > pos.entry_price)
             or (pos.side == "short" and pos.stop_loss > 0 and pos.stop_loss < pos.entry_price)
         )
-        if _stop_above_entry:
+        if pos.tier2_done:
+            # Phase 4 (post-tier2): ultra-tight trail at 15% of configured distance.
+            # 50% of the position has been banked — chase the remaining runner hard.
+            _effective_trail_dist = trail_dist * 0.15
+            _trail_active = True
+        elif _stop_above_entry:
             # Phase 2: tight trail — distance shrinks to 30% of configured value
             _effective_trail_dist = trail_dist * 0.30
             _trail_active = True
@@ -1140,16 +1147,19 @@ class PositionManager:
                 pos, current_price, "tier1", tier1_amount
             )
             pos.tier1_done = True
-            # Tighten trailing stop after T1
-            if pos.trailing_stop:
-                if pos.side == "short":
-                    tighter = pos.lowest_price * (1 + (trail_dist * 0.75) / 100.0)
-                    pos.trailing_stop = min(pos.trailing_stop, tighter)
-                else:
-                    tighter = pos.highest_price * (1 - (trail_dist * 0.75) / 100.0)
-                    pos.trailing_stop = max(pos.trailing_stop, tighter)
-                # Update exchange SL to match tightened trail
-                await self._update_exchange_sl(pos, pos.trailing_stop)
+            # Phase 3: after tier1 partial exit, tighten trail to 15% of base distance.
+            # Phase 2 is already at 30% — this squeezes even tighter on the remaining runner.
+            _t1_tighter_dist = trail_dist * 0.15
+            if pos.side == "short":
+                _t1_trail = pos.lowest_price * (1 + _t1_tighter_dist / 100.0)
+                if pos.trailing_stop is None or _t1_trail < pos.trailing_stop:
+                    pos.trailing_stop = _t1_trail
+                    await self._update_exchange_sl(pos, pos.trailing_stop)
+            else:
+                _t1_trail = pos.highest_price * (1 - _t1_tighter_dist / 100.0)
+                if pos.trailing_stop is None or _t1_trail > pos.trailing_stop:
+                    pos.trailing_stop = _t1_trail
+                    await self._update_exchange_sl(pos, pos.trailing_stop)
             if result:
                 return result
 

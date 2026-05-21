@@ -3176,7 +3176,7 @@ async def _save_position_to_db(pos):
             upsert=True,
         )
     except Exception as e:
-        logger.debug(f"DB save position error: {e}")
+        logger.warning(f"[DB] Failed to save position to DB: {e}")
 
 
 async def _save_trade_to_db(trade: dict):
