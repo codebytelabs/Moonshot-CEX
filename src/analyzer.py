@@ -463,8 +463,12 @@ class AnalyzerAgent:
                 stop_loss = entry - risk_per_unit
                 take_profit_1 = entry + 2.0 * risk_per_unit
                 take_profit_2 = entry + 4.0 * risk_per_unit
-        # ── Enforce maximum 6% stop distance (config safety net) ─────────
-        max_risk = entry * 0.06
+        # ── Enforce maximum 2% stop distance (v9.2 universal SL cap) ────
+        # vwap_momentum_breakout already caps at -2.0% in its own strategy file.
+        # This applies the same cap to all legacy setups (momentum, pullback, breakout)
+        # so no setup can carry a stop wider than 2% regardless of ATR. Live evidence:
+        # HYPE bear-momentum 2026-05-18 used 3% uncapped SL → -$3.59.
+        max_risk = entry * 0.02
         if risk_per_unit > max_risk:
             risk_per_unit = max_risk
             if _is_short:

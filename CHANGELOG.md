@@ -5,6 +5,24 @@ Format: **version → date → category → what changed → why**.
 
 ---
 
+## v9.2 — May 21, 2026 — LEAK PATCHES (Way-Forward A+B)
+
+> **Mission:** Seal two confirmed bugs causing measurable losses. Both identified via May-21 ground-truth review (docs/moonshot_cex_way_forward_21stmay.md). Evidence: HYPE bear-momentum −$3.59 (2026-05-18) fired in bear regime with 3% uncapped SL — both bugs in one trade.
+
+### A — Allowlist Leak Sealed (bigbrother.py)
+- `REGIME_SETUP_ALLOWLIST["bear"]` and `["choppy"]` changed from `{"momentum","momentum_short"}` → `set()` (empty)
+- v9.0 only stripped momentum from bull/sideways; bear/choppy leaked through
+- Live evidence: HYPE −$3.59 fired as `momentum` setup in **bear** regime on 2026-05-18
+- **Confidence: 97%** | Expected: prevent ~$3.50 loss per bear cycle
+
+### B — Universal SL Cap (analyzer.py)
+- `_calculate_levels()` `max_risk` changed from `entry * 0.06` → `entry * 0.02`
+- All legacy setups (momentum, pullback, breakout) now capped at −2.0% SL, matching vwap_momentum_breakout
+- Before: any leaked momentum trade could carry 3–6% stop
+- **Confidence: 94%** | Expected: avg loss reduction $1.87 → ~$1.50 on non-vwap trades
+
+---
+
 ## v9.1 — May 17, 2026 — COMPREHENSIVE REVIEW IMPLEMENTATION (10 Recs)
 
 > **Mission:** Implement all 10 high-confidence (≥90%) recommendations from the May 17 Comprehensive Review (docs/Comprehensive-Review-17thMay). Live context: equity ~$347, WR 74%, PF 1.10×. Each change targets a specific identified failure mode — the goal is PF 1.30+ within 2 weeks without adding new risk surface.
