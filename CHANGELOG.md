@@ -5,6 +5,23 @@ Format: **version → date → category → what changed → why**.
 
 ---
 
+## v9.3 — May 21, 2026 — SIZING + EARLY-LOSS FIXES (Way-Forward C1+C2)
+
+> **Mission:** Cap per-position notional to prevent ALPINE/AT-style oversized losses, and raise early-loss threshold to stop killing trades on normal ATR noise.
+
+### C1 — Hard Dollar Risk Cap Per Trade (risk_manager.py)
+- `max_notional` cap changed from `equity × 0.80 × leverage` (portfolio ceiling misapplied per-position) to `equity × tier_max_single × leverage`
+- **Effect:** $363 account → $305 max notional (was $2,032). ALPINE -$7.57 loss from -0.40% move on $1,893 notional → impossible.
+- Margin floor changed from flat `$150/$50` to adaptive `min($30, equity × 5%)`
+- **Effect:** At $363 account, min floor = $18.15 margin → $127 notional → 2% SL = $2.54 max loss = 0.7% equity
+
+### C2 — Early-Loss Threshold Raised (position_manager.py)
+- `_early_loss_threshold` raised from **-0.3%** → **-1.0%**
+- `_early_loss_multiplier` raised from **1.0×** → **1.5×**
+- **Effect:** Choppy regime fires at 3h instead of 2h, and only if trade is -1.0% (genuine stall, not ATR noise). 12 previous `time_exit_early_loss` trades (0% WR, -$11.58) would mostly survive to trailing stop.
+
+---
+
 ## v9.2 — May 21, 2026 — LEAK PATCHES (Way-Forward A+B)
 
 > **Mission:** Seal two confirmed bugs causing measurable losses. Both identified via May-21 ground-truth review (docs/moonshot_cex_way_forward_21stmay.md). Evidence: HYPE bear-momentum −$3.59 (2026-05-18) fired in bear regime with 3% uncapped SL — both bugs in one trade.

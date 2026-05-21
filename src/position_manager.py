@@ -1059,8 +1059,12 @@ class PositionManager:
         # Stop-loss + trailing-stop still always apply, so winners are never
         # left fully unprotected.
         _profit_lock_threshold = 1.0  # pct
-        _early_loss_threshold = -0.3  # pct
-        _early_loss_multiplier = 1.0
+        # v9.3 C2: raised from -0.3% (normal ATR noise) to -1.0% (genuine failure).
+        # 12 trades fired at -0.3% with 0% WR — killed before recovery. At -1.0%
+        # a trade is genuinely stalled; the extra time (1.5× vs 1.0×) lets momentum
+        # develop. SL at -2% still backstops true losers.
+        _early_loss_threshold = -1.0  # pct — v9.3 C2 (was -0.3%)
+        _early_loss_multiplier = 1.5  # v9.3 C2: fire at 1.5× base time (was 1.0×)
         _hard_cap_multiplier = 4.0
         if (
             pnl_pct < _early_loss_threshold

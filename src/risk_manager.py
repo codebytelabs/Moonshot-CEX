@@ -573,18 +573,21 @@ class RiskManager:
         # Notional = margin × leverage
         notional = margin_size * leverage
 
-        # Hard caps for futures
-        max_notional = (
-            current_equity * 0.80 * leverage
-        )  # deploy up to 80% equity as margin across positions
+        # v9.3 C1: Per-position notional cap tied to tier_max_single (not 0.80 portfolio pct).
+        # Old 0.80 × leverage cap was a PORTFOLIO ceiling misapplied per-position.
+        # $363 × 0.80 × 7 = $2,032 allowed per single trade → ALPINE lost -$7.57 on
+        # -0.40% from $1,893 notional. Fix: cap = equity × tier_max_single × leverage.
+        # Small tier (tier_max_single=0.12): $363 × 0.12 × 7 = $305 max notional.
+        # At 2% SL: $305 × 0.02 = $6.10 = 1.68% equity per trade. Sustainable.
+        max_notional = current_equity * self._tier_max_single * leverage
         notional = min(notional, max_notional)
         notional = min(notional, 50_000.0)  # absolute hard cap for futures notional
-        # v8.0: $150 MARGIN floor (was $50 notional). Tiny positions produced
-        # trailing wins averaging $0.30 — not worth the fee drag. Only lift
-        # to $150 if the per-position equity-percentage cap headroom allows it.
-        _min_margin = (
-            150.0 if current_equity * self.max_single_exposure_pct >= 150.0 else 50.0
-        )
+        # v9.3 C1: Adaptive margin floor — scales with account size.
+        # Old flat $150 floor created $1,050+ notional minimums for accounts ≥$1,875.
+        # At 2% SL: $1,050 × 2% = $21 = 5.8% equity risk per trade — too large.
+        # New: min($30, equity × 5%). At $363: min($30, $18.15) = $18.15 margin
+        # → $127 notional → 2% SL → $2.54 max loss = 0.7% equity per trade.
+        _min_margin = min(30.0, current_equity * 0.05)
         notional = max(notional, _min_margin * leverage)
         # Re-apply ALL ceilings after floor lift (order matters: the floor can
         # raise notional above any of the caps when equity is small).
