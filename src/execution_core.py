@@ -579,21 +579,43 @@ class FuturesExecutionCore(ExecutionCore):
 
         for attempt in range(self.max_retries):
             try:
+                is_first_attempt = (attempt == 0)
+                use_limit = is_first_attempt
+                limit_price = price if use_limit else None
+                post_only = True if use_limit else False
+
                 if direction == "short":
                     order = await asyncio.wait_for(
-                        self.futures_exchange.open_short(symbol, amount, leverage),
+                        self.futures_exchange.open_short(
+                            symbol, amount, leverage, price=limit_price, post_only=post_only
+                        ),
                         timeout=30.0,
                     )
                 else:
                     order = await asyncio.wait_for(
-                        self.futures_exchange.open_long(symbol, amount, leverage),
+                        self.futures_exchange.open_long(
+                            symbol, amount, leverage, price=limit_price, post_only=post_only
+                        ),
                         timeout=30.0,
                     )
 
+                # Poll for fill: short timeout for maker limit, longer for market
+                poll_count = 5 if use_limit else 10
                 fill = await asyncio.wait_for(
-                    self._poll_fill(symbol, order["id"]),
+                    self._poll_fill(symbol, order["id"], max_polls=poll_count),
                     timeout=30.0,
                 )
+
+                status = fill.get("status", "unknown")
+                if use_limit and status not in ("closed", "filled"):
+                    logger.info(f"[FuturesExec] LIMIT entry for {symbol} did not fill (status={status}). Cancelling and falling back to MARKET.")
+                    try:
+                        await self.exchange.cancel_order(order["id"], symbol)
+                    except Exception as ce:
+                        logger.debug(f"[FuturesExec] Error cancelling unfilled limit {order['id']}: {ce}")
+                    # Force a retry which will use MARKET (since attempt > 0)
+                    raise Exception("Limit order timeout/unfilled")
+
                 fill_price = fill.get("average") or fill.get("price") or price
                 filled_amount = float(fill.get("filled") or amount)
                 fee = fill.get("fee", {}) or {}

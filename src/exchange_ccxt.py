@@ -552,19 +552,27 @@ class FuturesExchangeConnector(ExchangeConnector):
                     amount = float(max_qty) * 0.99  # 1% below max for safety
         return self.exchange.amount_to_precision(symbol, amount)
 
-    async def open_long(self, symbol: str, amount: float, leverage: int = 0) -> dict:
-        """Open a long futures position (market buy)."""
+    async def open_long(self, symbol: str, amount: float, leverage: int = 0, price: Optional[float] = None, post_only: bool = False) -> dict:
+        """Open a long futures position."""
         if leverage > 0:
             actual_lev = await self.prepare_symbol(symbol, leverage)
             if actual_lev == 0:
                 raise Exception(f"Cannot set any valid leverage for {symbol}")
             leverage = actual_lev
         amount = float(self._clamp_amount(symbol, amount))
-        logger.info(f"[Futures] OPEN LONG {symbol} amount={amount:.6f} lev={leverage}x")
-        return await self._retry(
-            self.exchange.create_order, symbol, "market", "buy", amount,
-            endpoint="create_order",
-        )
+        if price:
+            params = {"postOnly": True} if post_only else {}
+            logger.info(f"[Futures] OPEN LONG LIMIT {symbol} amount={amount:.6f} price={price:.6f} lev={leverage}x po={post_only}")
+            return await self._retry(
+                self.exchange.create_order, symbol, "limit", "buy", amount, price, params,
+                endpoint="create_order",
+            )
+        else:
+            logger.info(f"[Futures] OPEN LONG {symbol} amount={amount:.6f} lev={leverage}x")
+            return await self._retry(
+                self.exchange.create_order, symbol, "market", "buy", amount,
+                endpoint="create_order",
+            )
 
     async def close_long(self, symbol: str, amount: float) -> dict:
         """Close a long futures position (market sell with reduceOnly)."""
@@ -576,19 +584,27 @@ class FuturesExchangeConnector(ExchangeConnector):
             endpoint="create_order",
         )
 
-    async def open_short(self, symbol: str, amount: float, leverage: int = 0) -> dict:
-        """Open a short futures position (market sell)."""
+    async def open_short(self, symbol: str, amount: float, leverage: int = 0, price: Optional[float] = None, post_only: bool = False) -> dict:
+        """Open a short futures position."""
         if leverage > 0:
             actual_lev = await self.prepare_symbol(symbol, leverage)
             if actual_lev == 0:
                 raise Exception(f"Cannot set any valid leverage for {symbol}")
             leverage = actual_lev
         amount = float(self._clamp_amount(symbol, amount))
-        logger.info(f"[Futures] OPEN SHORT {symbol} amount={amount:.6f} lev={leverage}x")
-        return await self._retry(
-            self.exchange.create_order, symbol, "market", "sell", amount,
-            endpoint="create_order",
-        )
+        if price:
+            params = {"postOnly": True} if post_only else {}
+            logger.info(f"[Futures] OPEN SHORT LIMIT {symbol} amount={amount:.6f} price={price:.6f} lev={leverage}x po={post_only}")
+            return await self._retry(
+                self.exchange.create_order, symbol, "limit", "sell", amount, price, params,
+                endpoint="create_order",
+            )
+        else:
+            logger.info(f"[Futures] OPEN SHORT {symbol} amount={amount:.6f} lev={leverage}x")
+            return await self._retry(
+                self.exchange.create_order, symbol, "market", "sell", amount,
+                endpoint="create_order",
+            )
 
     async def close_short(self, symbol: str, amount: float) -> dict:
         """Close a short futures position (market buy with reduceOnly)."""
