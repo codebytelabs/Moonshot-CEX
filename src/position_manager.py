@@ -940,6 +940,27 @@ class PositionManager:
                     pos.stop_loss = be_stop
                     await self._update_exchange_sl(pos, pos.stop_loss)
 
+        # ── Time-based profit ratchet (+0.5% PnL after 1h) ──────────────────
+        # v9.2 (Fix C): If a trade is in profit (≥0.5%) after 60 minutes, lock the floor.
+        # This converts fade-back losers into BE trades.
+        if pos.hold_time_hours() >= 1.0 and pnl_pct >= 0.5:
+            if pos.side == "long":
+                time_be_stop = pos.entry_price * 1.002
+                if time_be_stop > pos.stop_loss:
+                    logger.info(
+                        f"[PM] Time-based profit ratchet {pos.symbol} (hold={pos.hold_time_hours():.1f}h, pnl={pnl_pct:+.2f}%)"
+                    )
+                    pos.stop_loss = time_be_stop
+                    await self._update_exchange_sl(pos, pos.stop_loss)
+            elif pos.side == "short":
+                time_be_stop = pos.entry_price * 0.998
+                if time_be_stop < pos.stop_loss and pos.stop_loss > 0:
+                    logger.info(
+                        f"[PM] Time-based profit ratchet {pos.symbol} (hold={pos.hold_time_hours():.1f}h, pnl={pnl_pct:+.2f}%)"
+                    )
+                    pos.stop_loss = time_be_stop
+                    await self._update_exchange_sl(pos, pos.stop_loss)
+
         # Update dynamic stop loss — always ensure SL reflects configured percentage minimum
         abs_sl_pct = abs(sl_pct) / 100.0
         dynamic_sl = (
