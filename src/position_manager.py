@@ -981,8 +981,27 @@ class PositionManager:
                     min(pos.stop_loss, dynamic_sl) if pos.stop_loss > 0 else dynamic_sl
                 )
 
-        # Trailing stop management
-        if pnl_pct >= trail_activate:
+        # ── Two-phase trailing stop ───────────────────────────────────────────
+        # Phase 1 — stop is at or below entry (position still at risk):
+        #   Use normal trail_activate threshold and full trail_dist.
+        #   Wide distance keeps the position alive through normal volatility.
+        # Phase 2 — stop is locked ABOVE entry (can't lose anymore):
+        #   Bypass trail_activate and tighten trail to 30% of normal distance.
+        #   Tight distance locks in maximum profit as the winner runs.
+        _stop_above_entry = (
+            (pos.side == "long" and pos.stop_loss > pos.entry_price)
+            or (pos.side == "short" and pos.stop_loss > 0 and pos.stop_loss < pos.entry_price)
+        )
+        if _stop_above_entry:
+            # Phase 2: tight trail — distance shrinks to 30% of configured value
+            _effective_trail_dist = trail_dist * 0.30
+            _trail_active = True
+        else:
+            # Phase 1: wide trail — only activates after trail_activate threshold
+            _effective_trail_dist = trail_dist
+            _trail_active = pnl_pct >= trail_activate
+
+        if _trail_active:
             # v9.3: seed trailing_stop floor from stop_loss so trail comparisons
             # always use the highest locked stop (BE ratchet / profit ratchet may
             # have raised stop_loss above trailing_stop since last tick).
@@ -992,12 +1011,13 @@ class PositionManager:
                 pos.trailing_stop = pos.stop_loss
 
             _old_trail = pos.trailing_stop
+            _phase = "tight" if _stop_above_entry else "wide"
             if pos.side == "short":
                 # Short: trail ABOVE lowest price
                 if trail_price_dist > 0:
                     trail_price = pos.lowest_price + trail_price_dist
                 else:
-                    trail_price = pos.lowest_price * (1 + trail_dist / 100.0)
+                    trail_price = pos.lowest_price * (1 + _effective_trail_dist / 100.0)
                 if pos.trailing_stop is None or trail_price < pos.trailing_stop:
                     pos.trailing_stop = trail_price
             else:
@@ -1005,14 +1025,15 @@ class PositionManager:
                 if trail_price_dist > 0:
                     trail_price = pos.highest_price - trail_price_dist
                 else:
-                    trail_price = pos.highest_price * (1 - trail_dist / 100.0)
+                    trail_price = pos.highest_price * (1 - _effective_trail_dist / 100.0)
                 if pos.trailing_stop is None or trail_price > pos.trailing_stop:
                     pos.trailing_stop = trail_price
             # Update exchange-side SL to follow the trailing stop
             if pos.trailing_stop != _old_trail and pos.trailing_stop is not None:
                 logger.info(
-                    f"[PM] Trailing stop raised {pos.symbol}: {_old_trail:.6f} → {pos.trailing_stop:.6f} "
-                    f"(high={pos.highest_price:.6f} dist={trail_dist:.1f}% pnl={pnl_pct:+.2f}%)"
+                    f"[PM] Trailing stop raised {pos.symbol} [{_phase}]: "
+                    f"{_old_trail:.6f} → {pos.trailing_stop:.6f} "
+                    f"(high={pos.highest_price:.6f} dist={_effective_trail_dist:.2f}% pnl={pnl_pct:+.2f}%)"
                 )
                 await self._update_exchange_sl(pos, pos.trailing_stop)
 
