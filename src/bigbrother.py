@@ -1012,11 +1012,16 @@ class BigBrotherAgent:
             pnl_pct = pos.current_pnl_pct(current_price)
 
             if pnl_pct > 0.3:
-                # Green but stagnant — set tight trail at current minus 0.8%
+                # Green but stagnant — set tight trail at current minus 0.8%.
+                # v9.3 fix: always compare against max(stop_loss, trailing_stop) so
+                # profit-ratchet / BE-ratchet stops (written to pos.stop_loss) are
+                # NEVER overwritten downward by the stagnant heal.
                 if pos.side == "long":
                     tight = current_price * 0.992
-                    if pos.trailing_stop is None or tight > pos.trailing_stop:
+                    _floor = max(pos.stop_loss or 0.0, pos.trailing_stop or 0.0)
+                    if tight > _floor:
                         pos.trailing_stop = tight
+                        pos.stop_loss = tight
                         await position_manager._update_exchange_sl(pos, tight)
                         logger.info(
                             f"[Supervisor] {pos.symbol} stagnant+green → tight trail {tight:.6f} "
@@ -1024,8 +1029,13 @@ class BigBrotherAgent:
                         )
                 else:
                     tight = current_price * 1.008
-                    if pos.trailing_stop is None or tight < pos.trailing_stop:
+                    _floor = min(
+                        pos.stop_loss if pos.stop_loss and pos.stop_loss > 0 else float("inf"),
+                        pos.trailing_stop if pos.trailing_stop and pos.trailing_stop > 0 else float("inf"),
+                    )
+                    if tight < _floor:
                         pos.trailing_stop = tight
+                        pos.stop_loss = tight
                         await position_manager._update_exchange_sl(pos, tight)
                         logger.info(
                             f"[Supervisor] {pos.symbol} stagnant+green → tight trail {tight:.6f} "
