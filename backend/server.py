@@ -1624,6 +1624,20 @@ async def _run_cycle():
     _choppy_min_ta = float(STATE.get("choppy_min_ta_score", 0.0))
     _current_regime = STATE.get("regime", "sideways")
 
+    # ── v9.4 Enhancement #1: Volatile+Choppy Entry Block ──────────────────
+    # 3-day forensic (May 20-22): 'volatile' mode = -$3.92 (60% WR, 20 trades).
+    # 'normal' mode = +$19.78 (100% WR, 15 trades). 100% of profit is from
+    # normal mode. The bot detects volatility perfectly but wasn't acting on it.
+    # Block ALL new entries when volatile+choppy — the combination is a proven loser.
+    _bb_mode = STATE.get("bigbrother_mode", "normal")
+    if not _skip_entries and _bb_mode == "volatile" and _current_regime == "choppy":
+        trace["steps"].append("skip_entries:volatile_choppy_block")
+        logger.info(
+            f"[Cycle {cycle}] BLOCKED: volatile+choppy mode — "
+            f"sitting in cash until regime/mode improves."
+        )
+        _skip_entries = True
+
     # ── BTC Trend Master Switch (v5.0 Wave Rider) ──────────────────────────
     # CORE STRATEGY: "Hop on the uptrend, make money, close when done, repeat."
     # Binary decision: BTC trending up → trade aggressively. BTC NOT trending → CASH.

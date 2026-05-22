@@ -940,10 +940,12 @@ class PositionManager:
                     pos.stop_loss = be_stop
                     await self._update_exchange_sl(pos, pos.stop_loss)
 
-        # ── Time-based profit ratchet (+0.5% PnL after 1h) ──────────────────
-        # v9.2 (Fix C): If a trade is in profit (≥0.5%) after 60 minutes, lock the floor.
-        # This converts fade-back losers into BE trades.
-        if pos.hold_time_hours() >= 1.0 and pnl_pct >= 0.5:
+        # ── Time-based profit ratchet (+0.3% PnL after 1h) ──────────────────
+        # v9.2 (Fix C): If a trade is in profit after 60 minutes, lock the floor.
+        # v9.4 Enhancement #2: Lowered from 0.5% to 0.3%. 3-day data shows 3 faded
+        # winners peaked >0.3% then reversed to losses (SOL +0.32%→-0.33%,
+        # ADA +0.44%→-0.40%, BTCDOM +0.23%→-0.13%). Tighter ratchet catches these.
+        if pos.hold_time_hours() >= 1.0 and pnl_pct >= 0.3:
             if pos.side == "long":
                 time_be_stop = pos.entry_price * 1.002
                 if time_be_stop > pos.stop_loss:
