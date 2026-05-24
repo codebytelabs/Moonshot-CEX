@@ -5,6 +5,18 @@ Format: **version → date → category → what changed → why**.
 
 ---
 
+## v9.4 — May 22, 2026 — OFFENSIVE ENHANCEMENTS (Filtration & Greed)
+
+> **Mission:** Prevent paper cuts from highly volatile chop and aggressively lock in smaller gains before they reverse.
+
+### Enhancement 1 — Block Volatile/Choppy Setup Entries
+- **What changed:** Block ALL entries when `bigbrother_mode=volatile` AND `regime=choppy`.
+- **Why:** 3-day data revealed volatile mode had -$3.92 PnL (60% WR), while normal mode was +$19.78 (100% WR). Avoiding highly erratic chop preserves capital for high-quality setups.
+
+### Enhancement 2 — Tighter Trailing Profit Lock
+- **What changed:** Lowered time-based profit ratchet from 0.5% to 0.3%.
+- **Why:** Historical analysis showed multiple winning trades peaked above 0.3% but faded back to losses before the 0.5% stop could trigger. This ensures we clip early profits in stalling markets.
+
 ## v9.3 — May 21, 2026 — SIZING + EARLY-LOSS FIXES (Way-Forward C1+C2)
 
 > **Mission:** Cap per-position notional to prevent ALPINE/AT-style oversized losses, and raise early-loss threshold to stop killing trades on normal ATR noise.
