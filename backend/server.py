@@ -58,6 +58,7 @@ from src.tools.remember_tool import RememberTool
 from src.tools.load_skill_tool import LoadSkillTool
 from src.engines.carry_engine import FundingCarryEngine, FundingOpportunity
 from src.engines.live_carry_engine import LiveFundingCarryEngine
+from src.engines.live_stat_arb_engine import LiveStatArbEngine
 from src.engines.relative_strength_engine import RelativeStrengthAsset, RelativeStrengthEngine
 from src.engines.stat_arb_engine import PairCandidate, StatArbEngine
 from src.portfolio.shadow_logger import ShadowIntentLogger
@@ -140,6 +141,7 @@ _futures_execution: Optional[FuturesExecutionCore] = None
 _leverage_engine: Optional[LeverageEngine] = None
 _carry_engine: Optional[FundingCarryEngine] = None
 _live_carry_engine: Optional[LiveFundingCarryEngine] = None
+_live_stat_arb_engine: Optional[LiveStatArbEngine] = None
 _rs_engine: Optional[RelativeStrengthEngine] = None
 _stat_arb_engine: Optional[StatArbEngine] = None
 _shadow_logger: Optional[ShadowIntentLogger] = None
@@ -534,6 +536,7 @@ async def _startup():
     global _bayesian, _execution, _position_manager, _risk_manager, _quant_mutator
     global _bigbrother, _alerts, _swarm_task, _chiron, _chiron_task
     global _futures_exchange, _futures_execution, _leverage_engine
+    global _live_carry_engine, _live_stat_arb_engine
     global _carry_engine, _rs_engine, _stat_arb_engine, _shadow_logger
     global _regime_oracle_v2, _warehouse
 
@@ -860,6 +863,13 @@ async def _startup():
             exchange_mode=cfg.exchange_mode,
             max_retries=cfg.max_sell_retries,
         )
+
+        _live_stat_arb_engine = LiveStatArbEngine(
+            execution_core=_futures_execution,
+            exchange=_futures_exchange,
+        )
+        if _bigbrother:
+            _bigbrother.stat_arb_engine = _live_stat_arb_engine
 
         _leverage_engine = LeverageEngine(
             default_leverage=cfg.futures_default_leverage,

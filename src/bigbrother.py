@@ -184,6 +184,7 @@ class BigBrotherAgent:
         bayesian_engine: BayesianDecisionEngine,
         alerts: Optional[AlertManager] = None,
         carry_engine: Optional[Any] = None,
+        stat_arb_engine: Optional[Any] = None,
         regime_detection_interval_cycles: int = 10,
         bull_threshold: float = 3.0,
         bear_threshold: float = -3.0,
@@ -198,6 +199,7 @@ class BigBrotherAgent:
         self.bayesian = bayesian_engine
         self.alerts = alerts
         self.carry_engine = carry_engine
+        self.stat_arb_engine = stat_arb_engine
         _cfg = get_settings()
         self.api_key = _cfg.openrouter_api_key
         self.api_base = _cfg.openrouter_base_url.rstrip("/")
@@ -322,6 +324,12 @@ class BigBrotherAgent:
                         asyncio.create_task(self.carry_engine.activate(current_equity * 0.30))
                     elif new_regime in ("bull", "sideways"):
                         asyncio.create_task(self.carry_engine.deactivate())
+
+                if self.stat_arb_engine is not None:
+                    if new_regime in ("choppy",):
+                        asyncio.create_task(self.stat_arb_engine.activate(current_equity * 0.30))
+                    else:
+                        asyncio.create_task(self.stat_arb_engine.deactivate())
             else:
                 self._regime_cycles += 1
 
