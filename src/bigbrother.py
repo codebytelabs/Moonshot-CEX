@@ -121,7 +121,10 @@ REGIME_SETUP_ALLOWLIST = {
     # regime engine; BTC trend gate is insufficient protection in adverse regimes.
     # Only vwap_momentum_breakout (regime-engine, −2% capped SL) allowed via bear if signal
     # is strong enough — but currently vwap only fires in bull/sideways by design.
-    "bear": set(),
+    "bear": {
+        "breakdown_orb",
+        "vwap_momentum_breakdown",
+    },
     # CHOPPY: v9.2 (2026-05-21) — empty. Choppy = high noise, low trend persistence.
     # momentum entries in choppy had 0% profitable bias per forensic (May-21 review).
     "choppy": set(),

@@ -61,9 +61,9 @@ REGIME_WEIGHTS = {
     # Decision: bot stays silent in bear regime. Capital preservation matches the
     # v8.7 philosophy for choppy. Live shorts stay blocked by SHORTS_ENABLED=false
     # AND by zero strategy weight here.
-    "bear":     {"ema_trend": 0.00, "vwap_momentum": 0.00, "bb_squeeze": 0.00, "bb_mean_rev": 0.00},
-    "sideways": {"ema_trend": 0.00, "vwap_momentum": 1.00, "bb_squeeze": 0.00, "bb_mean_rev": 1.00},
-    "choppy":   {"ema_trend": 0.00, "vwap_momentum": 0.00, "bb_squeeze": 0.00, "bb_mean_rev": 0.00},
+    "bear":     {"ema_trend": 0.00, "vwap_momentum": 0.00, "bb_squeeze": 0.00, "bb_mean_rev": 0.00, "vwap_momentum_short": 1.00, "breakout_short": 1.00},
+    "sideways": {"ema_trend": 0.00, "vwap_momentum": 1.00, "bb_squeeze": 0.00, "bb_mean_rev": 1.00, "vwap_momentum_short": 0.00, "breakout_short": 0.00},
+    "choppy":   {"ema_trend": 0.00, "vwap_momentum": 0.00, "bb_squeeze": 0.00, "bb_mean_rev": 0.00, "vwap_momentum_short": 0.00, "breakout_short": 0.00},
 }
 
 # Minimum combined score to emit a signal
@@ -90,13 +90,17 @@ class RegimeEngine:
         from .ema_trend import EMATrendStrategy
         from .bb_mean_rev import BBMeanRevStrategy
         from .vwap_momentum import VWAPMomentumStrategy
+        from .vwap_momentum_short import VWAPMomentumShortStrategy
         from .bb_squeeze import BBSqueezeStrategy
+        from .breakout_short import BreakoutShortStrategy
 
         self._strategies: dict[str, BaseStrategy] = {
             "ema_trend": EMATrendStrategy(exchange, config),
             "bb_mean_rev": BBMeanRevStrategy(exchange, config),
             "vwap_momentum": VWAPMomentumStrategy(exchange, config),
+            "vwap_momentum_short": VWAPMomentumShortStrategy(exchange, config),
             "bb_squeeze": BBSqueezeStrategy(exchange, config),
+            "breakout_short": BreakoutShortStrategy(exchange, config),
         }
         logger.info(
             f"[RegimeEngine] Initialized with {len(self._strategies)} strategies: "

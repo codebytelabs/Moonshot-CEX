@@ -33,5 +33,7 @@ __all__ = [
     "BBMeanRevStrategy",
     "VWAPMomentumStrategy",
     "BBSqueezeStrategy",
+    "VWAPMomentumShortStrategy",
+    "BreakoutShortStrategy",
     "RegimeEngine",
 ]
