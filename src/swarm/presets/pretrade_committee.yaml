@@ -38,7 +38,7 @@ agents:
       risk_gates_triggered (list), monitor_keys (list of {metric, threshold, action}).
     tools: [load_skill, moonshot_data]
     skills: [multi-factor]
-    model: anthropic/claude-3-5-sonnet
+    model: anthropic/claude-3-haiku
     max_iterations: 15
     timeout_seconds: 60
 

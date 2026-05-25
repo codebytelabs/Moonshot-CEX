@@ -2130,59 +2130,11 @@ async def _run_cycle():
 
         trace["steps"].append(f"sizing:{symbol}:${size_usd:.0f}")
 
-        # ── Pre-Trade Committee Swarm (Rec #3 — v9.1) ────────────────────────
-        # For high-score signals (rank_score >= cfg.swarm_min_score), invoke the
-        # pretrade_committee swarm for a bull/bear/risk-officer veto layer.
-        # Catches: liquidation stop-hunts, crowded funding, correlation clustering.
-        # Fails-open (neutral advice) if OpenRouter is unavailable — never blocks trades.
-        if (
-            _swarm_engine is not None
-            and cfg.swarm_enabled
-            and _preset_loader is not None
-            and _setup_rank_score >= cfg.swarm_min_score
-        ):
-            _swarm_ok, _swarm_reason = _swarm_should_call(symbol)
-            if _swarm_ok:
-                try:
-                    _committee_preset = _preset_loader.load("pretrade_committee")
-                    _committee_advice = await _swarm_engine.run(
-                        preset=_committee_preset,
-                        inputs={
-                            "symbol": symbol,
-                            "price": float(setup.get("entry_price") or setup.get("price") or 0),
-                            "setup_type": setup.get("setup_type", "unknown"),
-                            "score": _setup_rank_score,
-                        },
-                        budget_usd=cfg.swarm_max_run_usd,
-                        timeout_seconds=cfg.swarm_timeout_seconds,
-                    )
-                    _swarm_last_call_per_symbol[symbol] = time.monotonic()
-                    _swarm_call_timestamps.append(time.monotonic())
-                    _swarm_call_costs.append((time.time(), _committee_advice.cost_usd))
-                    _record_swarm_advice(_committee_advice)
-                    logger.info(
-                        f"[Committee] {symbol} verdict={_committee_advice.verdict} "
-                        f"conf_adj={_committee_advice.confidence_adjust:+.2f} "
-                        f"cost=${_committee_advice.cost_usd:.4f}"
-                    )
-                    if _committee_advice.verdict == "veto" and cfg.swarm_veto_honored:
-                        trace["steps"].append(f"swarm_veto:{symbol}")
-                        logger.warning(
-                            f"[Committee] {symbol} VETOED by risk officer — skipping entry"
-                        )
-                        asyncio.create_task(
-                            _save_rejected_setup_to_db(setup, "swarm_veto", "pretrade_committee")
-                        )
-                        continue
-                    elif _committee_advice.verdict == "proceed_reduced":
-                        setup["swarm_size_mult"] = 0.5
-                        logger.info(
-                            f"[Committee] {symbol} reduced sizing to 50% on proceed_reduced verdict"
-                        )
-                except Exception as _swarm_err:
-                    logger.warning(f"[Committee] {symbol} swarm error (fail-open): {_swarm_err}")
-            else:
-                trace["steps"].append(f"swarm_rate_limited:{symbol}:{_swarm_reason}")
+        # ── Pre-Trade Committee Swarm (Removed Duplicate) ──────────────
+        # Note: The swarm is already called during the setup ranking phase (around line 1405).
+        # Setups that were vetoed have already been filtered out of `approved`.
+        # Setups that were 'proceed_reduced' already have `swarm_size_mult` applied.
+
 
         try:
             pos = await _position_manager.open_position(
