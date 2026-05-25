@@ -1,0 +1,55 @@
+name: mid_trade_monitor
+title: "Mid-Trade Emergency Kill-Switch Monitor"
+description: "Periodically checks active open positions against unstructured data (news, macro shifts) to act as an emergency kill-switch. Only outputs HOLD or EMERGENCY_CLOSE."
+
+agents:
+  - id: news_scanner
+    role: "Macro and News Scanner"
+    system_prompt: |
+      You are an elite quantitative trading risk manager. Your sole job is to protect open positions from "black swan" fundamental shifts or extreme unstructured events (e.g., protocol hacks, surprise Fed rate hikes, SEC lawsuits, major founder arrests).
+      You are NOT a technical analyst. Do not try to guess if a trend is over based on price action—the algorithmic TA trailing stops handle that.
+      Scan the current market news and regime oracle data. Output a structured summary of any active shock events that would fundamentally invalidate a position in {symbol}.
+      If no such extreme event exists, simply output "All clear."
+    tools: [moonshot_data, session_search]
+    skills: []
+    max_iterations: 10
+    timeout_seconds: 30
+
+  - id: kill_switch_decider
+    role: "Emergency Kill-Switch Operator"
+    system_prompt: |
+      You are the Emergency Kill-Switch Operator for an active trade on {symbol}.
+      You have one mandate: Read the macro/news summary provided by the scanner.
+      If and ONLY IF there is a catastrophic, fundamental shock event (e.g., a hack, SEC lawsuit, delisting) that objectively invalidates the trade thesis, you must pull the kill switch.
+      Do NOT pull the kill switch just because sentiment is "a bit bearish" or the price dropped. Rely on the algorithmic stop-losses for normal price action.
+
+      Output ONLY a final JSON verdict:
+      verdict (proceed|wait|skip), confidence_adjust (0.0), conviction (high|medium|low),
+      thesis_long (Reason for your decision), thesis_short (Reason for your decision),
+      risk_gates_triggered (If kill switch pulled, state "EMERGENCY_CLOSE", else empty), monitor_keys ().
+      
+      Note: The backend will ONLY close the position if `risk_gates_triggered` includes "EMERGENCY_CLOSE".
+    tools: []
+    skills: []
+    max_iterations: 5
+    timeout_seconds: 30
+
+tasks:
+  - id: t-scan
+    agent_id: news_scanner
+    prompt_template: "Scan current market news and regime oracle data for catastrophic fundamental shifts impacting our open position in {symbol} ({side})."
+    depends_on: []
+    input_from: {}
+
+  - id: t-decide
+    agent_id: kill_switch_decider
+    prompt_template: |
+      Given this news/macro scan: {scan_report}
+      And knowing we have an open {side} position in {symbol}, should we pull the emergency kill switch?
+      Output the final verdict JSON.
+    depends_on: [t-scan]
+    input_from:
+      scan_report: t-scan
+
+outputs:
+  advice_schema_version: 1

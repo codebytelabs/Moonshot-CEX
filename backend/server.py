@@ -2415,6 +2415,14 @@ async def _run_cycle():
     if cycle % _HEALTH_CHECK_INTERVAL == 0 and _position_manager.open_count > 0:
         await _check_position_health()
 
+    # ── Step 10.5: LLM Mid-Trade Emergency Monitor (every 60 cycles ≈ 15 min) ──
+    # Parses unstructured data to detect black swan events (hacks, SEC lawsuits)
+    # that invalidate a thesis before price TA catches it.
+    _LLM_MONITOR_INTERVAL = 60
+    if cycle % _LLM_MONITOR_INTERVAL == 0 and _position_manager.open_count > 0:
+        if _intelligence_enabled:
+            await _run_mid_trade_monitor()
+
     # ── Step 11: Periodic orphan algo order + position sync ──────────────────
     # Exchange data is golden — clean up any algo stop orders that don't match
     # real exchange positions, and ghost-close bot-tracked positions that the
@@ -2576,6 +2584,50 @@ async def _run_shadow_engines(
         stat_intents = _stat_arb_engine.generate_intents([pair], equity_usd=equity_usd, regime=regime)
         for intent in stat_intents:
             _shadow_logger.log(intent, regime=regime, meta={"source": "cycle", "engine": "stat_arb"})
+
+async def _run_mid_trade_monitor():
+    """Periodically triggers the mid_trade_monitor swarm agent to check for fundamental shock events."""
+    positions = list(_position_manager._positions.values())
+    if not positions:
+        return
+        
+    for pos in positions:
+        if pos.status != "open" or pos.setup_type in ("synced_holding", "exchange_holding"):
+            continue
+        # Only check positions older than 30 mins to avoid immediate API spam after entry
+        if pos.hold_time_hours() < 0.5:
+            continue
+
+        preset = _preset_loader.get("mid_trade_monitor")
+        if not preset:
+            logger.warning("[MidTradeMonitor] 'mid_trade_monitor' preset not found.")
+            return
+
+        # Inject context into the LLM
+        context = {
+            "symbol": pos.symbol,
+            "side": pos.side,
+            "entry_price": str(pos.entry_price),
+            "pnl_pct": f"{pos.current_pnl_pct(pos.current_price):.2f}%"
+        }
+        
+        # Run Swarm
+        try:
+            advice = await _swarm_engine.advise(preset, dynamic_context=context)
+            
+            if advice.verdict == "wait" and "timeout" in (advice.thesis_long or "").lower():
+                continue  # timeout
+                
+            if advice.risk_gates_triggered and "EMERGENCY_CLOSE" in [g.upper() for g in advice.risk_gates_triggered]:
+                logger.error(f"[MidTradeMonitor] EMERGENCY KILL-SWITCH ACTIVATED for {pos.symbol}! Reason: {advice.thesis_short or advice.thesis_long}")
+                asyncio.create_task(
+                    _position_manager._execute_exit(
+                        pos, pos.current_price, "EMERGENCY_CLOSE", pos.amount
+                    )
+                )
+        except Exception as e:
+            logger.error(f"[MidTradeMonitor] Error running monitor: {e}")
+
 
 
 async def _check_position_health():
