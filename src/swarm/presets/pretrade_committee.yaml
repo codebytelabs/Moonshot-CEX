@@ -11,7 +11,6 @@ agents:
       End with a JSON block containing: verdict (always "proceed"), confidence_adjust (0.0 to 0.5), conviction, thesis_long, risk_gates_triggered, monitor_keys.
     tools: [load_skill, moonshot_data]
     skills: [perp-funding-basis, smc, multi-factor]
-    model: anthropic/claude-3-haiku
     max_iterations: 20
     timeout_seconds: 90
 
@@ -23,7 +22,6 @@ agents:
       End with a JSON block containing: verdict (veto|wait|proceed_reduced), confidence_adjust (-0.5 to 0.0), conviction, thesis_short, risk_gates_triggered, monitor_keys.
     tools: [load_skill, moonshot_data]
     skills: [liquidation-heatmap, correlation-stress, regime-stress]
-    model: anthropic/claude-3-haiku
     max_iterations: 20
     timeout_seconds: 90
 
@@ -38,7 +36,6 @@ agents:
       risk_gates_triggered (list), monitor_keys (list of {metric, threshold, action}).
     tools: [load_skill, moonshot_data]
     skills: [multi-factor]
-    model: anthropic/claude-3-haiku
     max_iterations: 15
     timeout_seconds: 60
 
