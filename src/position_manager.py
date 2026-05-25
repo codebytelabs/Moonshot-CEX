@@ -885,19 +885,12 @@ class PositionManager:
         pnl_pct = pos.current_pnl_pct(current_price)
         r_multiple = pos.current_r_multiple(current_price)
 
-        # ── Early Breakeven Ratchet (+0.5% MFE) ─────────────────────────────
-        # v8.0: 23 losers (24% of all losses, -$944 total) went >1% positive
-        # before reversing to SL. Median loser MFE was only 0.41%, but 23/96
-        # broke +1% — they caught real momentum then reversed.
-        # Moving SL to just inside BE at +0.5% MFE (not +3% = +1R) cuts the
-        # "whipped" bleed where trades go positive then decay.
-        # v8.0a fix: SL is placed at 0.998×entry (long) / 1.002×entry (short)
-        # — just below BE so it doesn't sit on the entry line, with a
-        # current_price buffer to avoid "Order would immediately trigger".
+        # ── Early Breakeven Ratchet (+0.8% MFE) ─────────────────────────────
+        # v9.5 R5: Tighten early breakeven ratchet. Move SL to BE+0.5% after +0.8% MFE.
         if pos.side == "long" and pos.highest_price > pos.entry_price:
             _mfe_pct = 100.0 * (pos.highest_price - pos.entry_price) / pos.entry_price
-            if _mfe_pct >= 0.5:
-                _be_stop = pos.entry_price * 0.998
+            if _mfe_pct >= 0.8:
+                _be_stop = pos.entry_price * 1.005
                 _safe_gap = 1.001  # new SL must be >0.1% below current price
                 if _be_stop > pos.stop_loss and current_price > _be_stop * _safe_gap:
                     logger.info(
@@ -907,8 +900,8 @@ class PositionManager:
                     await self._update_exchange_sl(pos, pos.stop_loss)
         elif pos.side == "short" and pos.lowest_price < pos.entry_price:
             _mfe_pct = 100.0 * (pos.entry_price - pos.lowest_price) / pos.entry_price
-            if _mfe_pct >= 0.5:
-                _be_stop = pos.entry_price * 1.002
+            if _mfe_pct >= 0.8:
+                _be_stop = pos.entry_price * 0.995
                 _safe_gap = 0.999  # new SL must be >0.1% above current price
                 if _be_stop < pos.stop_loss and pos.stop_loss > 0 and current_price < _be_stop * _safe_gap:
                     logger.info(

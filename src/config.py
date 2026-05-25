@@ -138,17 +138,18 @@ class Settings(BaseSettings):
     min_trades_for_kelly: int = Field(default=10, alias="MIN_TRADES_FOR_KELLY")                 # Kelly kicks in after 10 trades
 
     # ── Exit Rules ──────────────────────────────────────────────────────────
+    min_rr_ratio: float = Field(default=1.5, alias="MIN_RR_RATIO")
     stop_loss_pct: float = Field(default=-6.0, alias="STOP_LOSS_PCT")
     # Floor for strategy-emitted dynamic stop losses. Strategies that compute
     # SL from ATR can produce values like -0.7% in low-volatility chop, which
     # gets killed by normal noise. This caps how tight a strategy SL can go.
     min_strategy_stop_loss_pct: float = Field(default=-2.0, alias="MIN_STRATEGY_STOP_LOSS_PCT")
-    trailing_stop_activate_pct: float = Field(default=5.0, alias="TRAILING_STOP_ACTIVATE_PCT")
+    trailing_stop_activate_pct: float = Field(default=0.6, alias="TRAILING_STOP_ACTIVATE_PCT")
     trailing_stop_distance_pct: float = Field(default=4.0, alias="TRAILING_STOP_DISTANCE_PCT")
     tier1_r_multiple: float = Field(default=2.0, alias="TIER1_R_MULTIPLE")
     tier1_exit_pct: float = Field(default=0.33, alias="TIER1_EXIT_PCT")
     tier2_r_multiple: float = Field(default=3.0, alias="TIER2_R_MULTIPLE")
-    tier2_exit_pct: float = Field(default=0.25, alias="TIER2_EXIT_PCT")
+    tier2_exit_pct: float = Field(default=0.30, alias="TIER2_EXIT_PCT")
     runner_trailing_stop_pct: float = Field(default=0.03, alias="RUNNER_TRAILING_STOP_PCT")
     time_exit_hours: float = Field(default=4.0, alias="TIME_EXIT_HOURS")
     max_sell_retries: int = Field(default=3, alias="MAX_SELL_RETRIES")

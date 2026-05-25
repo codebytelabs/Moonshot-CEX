@@ -180,6 +180,7 @@ class BigBrotherAgent:
         risk_manager: RiskManager,
         bayesian_engine: BayesianDecisionEngine,
         alerts: Optional[AlertManager] = None,
+        carry_engine: Optional[Any] = None,
         regime_detection_interval_cycles: int = 10,
         bull_threshold: float = 3.0,
         bear_threshold: float = -3.0,
@@ -193,6 +194,7 @@ class BigBrotherAgent:
         self.risk = risk_manager
         self.bayesian = bayesian_engine
         self.alerts = alerts
+        self.carry_engine = carry_engine
         _cfg = get_settings()
         self.api_key = _cfg.openrouter_api_key
         self.api_base = _cfg.openrouter_base_url.rstrip("/")
@@ -216,6 +218,8 @@ class BigBrotherAgent:
         # track how many cycles we've held a given regime to avoid flapping
         self._regime_cycles: int = 0
         self._last_equity: float = 0.0  # last known equity for status summary drawdown
+        self._pending_regime: Optional[str] = None
+        self._pending_regime_count: int = 0
 
         # ── Supervisor loop state ────────────────────────────────────────────
         self._sv_interval: int = 8  # run every 8 cycles (≈2 min at 15s/cycle)
@@ -266,9 +270,35 @@ class BigBrotherAgent:
         # Update peak equity
         self.risk.update_peak_equity(current_equity)
 
+        # BTC Emergency Recheck
+        if btc_ticker and "5m_return" in btc_ticker:
+            ret_5m = float(btc_ticker["5m_return"])
+            if abs(ret_5m) >= 3.0 and (self._cycle_count % self.regime_interval != 0):
+                logger.warning(f"[BigBrother] EMERGENCY REGIME RECHECK: BTC 5m return is {ret_5m:.2f}%")
+                self._cycle_count = self.regime_interval  # force trigger
+
         # Regime detection (every N cycles)
         if self._cycle_count % self.regime_interval == 0:
             new_regime = self._detect_regime(btc_ticker, closed_trades)
+            
+            # Regime Confirmation Delay for choppy/sideways
+            if new_regime != self.regime:
+                if new_regime in ["choppy", "sideways"]:
+                    if self._pending_regime == new_regime:
+                        self._pending_regime_count += 1
+                    else:
+                        self._pending_regime = new_regime
+                        self._pending_regime_count = 1
+                    
+                    if self._pending_regime_count < 2:
+                        logger.debug(f"[BigBrother] Delaying regime change to {new_regime} (needs 2 confirmations)")
+                        new_regime = self.regime
+                else:
+                    self._pending_regime = None
+                    self._pending_regime_count = 0
+            else:
+                self._pending_regime = None
+                self._pending_regime_count = 0
             if new_regime != self.regime:
                 events.append(
                     self._record_event("regime_change", f"{self.regime} → {new_regime}")
@@ -283,6 +313,12 @@ class BigBrotherAgent:
                         priority="medium",
                     )
                 self.regime = new_regime
+
+                if self.carry_engine is not None:
+                    if new_regime in ("bear", "choppy"):
+                        asyncio.create_task(self.carry_engine.activate(current_equity * 0.30))
+                    elif new_regime in ("bull", "sideways"):
+                        asyncio.create_task(self.carry_engine.deactivate())
             else:
                 self._regime_cycles += 1
 

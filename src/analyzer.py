@@ -272,6 +272,19 @@ class AnalyzerAgent:
         if _fast_track:
             ta_score = min(100.0, ta_score + 15.0)
 
+        # Funding Bias Filter (Phase 3)
+        # Check 8h funding rate. If > 0.1%, longs are paying heavily (crowded long). Deduct 20 pts.
+        funding_rate = 0.0
+        try:
+            if hasattr(self.exchange, "fetch_funding_rate"):
+                funding_rate = await self.exchange.fetch_funding_rate(symbol)
+        except Exception as e:
+            logger.debug(f"[Analyzer] Failed to fetch funding rate for {symbol}: {e}")
+
+        if direction == "long" and funding_rate > 0.001:
+            logger.info(f"[Analyzer] {symbol} FUNDING PENALTY: 8h funding {funding_rate*100:.3f}% > 0.1%. Deducting 20 pts.")
+            ta_score -= 20.0
+
         # ML features
         features = self._extract_ml_features(tf_data, candidate)
 

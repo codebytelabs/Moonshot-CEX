@@ -132,7 +132,11 @@ class PerformanceTracker:
 
         try:
             cursor = self._db.trades.find(
-                {"status": {"$in": ["closed", "CLOSED"]}},
+                {
+                    "status": {"$in": ["closed", "CLOSED"]},
+                    "is_paper": {"$ne": True},
+                    "exchange_mode": {"$ne": "paper"}
+                },
                 {"pnl": 1, "r_multiple": 1, "_id": 0},
             )
             trades = await cursor.to_list(length=10000)
@@ -192,6 +196,8 @@ class PerformanceTracker:
                 {
                     "status": {"$in": ["closed", "CLOSED"]},
                     "saved_at": {"$gte": start_ts, "$lte": end_ts},
+                    "is_paper": {"$ne": True},
+                    "exchange_mode": {"$ne": "paper"}
                 },
                 {"pnl": 1, "r_multiple": 1, "saved_at": 1, "closed_at": 1, "symbol": 1, "_id": 0},
             )

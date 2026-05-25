@@ -62,7 +62,7 @@ REGIME_WEIGHTS = {
     # v8.7 philosophy for choppy. Live shorts stay blocked by SHORTS_ENABLED=false
     # AND by zero strategy weight here.
     "bear":     {"ema_trend": 0.00, "vwap_momentum": 0.00, "bb_squeeze": 0.00, "bb_mean_rev": 0.00},
-    "sideways": {"ema_trend": 0.00, "vwap_momentum": 1.00, "bb_squeeze": 0.00, "bb_mean_rev": 0.00},
+    "sideways": {"ema_trend": 0.00, "vwap_momentum": 1.00, "bb_squeeze": 0.00, "bb_mean_rev": 1.00},
     "choppy":   {"ema_trend": 0.00, "vwap_momentum": 0.00, "bb_squeeze": 0.00, "bb_mean_rev": 0.00},
 }
 

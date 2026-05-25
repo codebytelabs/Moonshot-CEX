@@ -30,7 +30,7 @@ class VWAPMomentumStrategy(BaseStrategy):
     ATR_SL_MULT = 1.0           # v9.1: tighter stop (was 1.3) — SL now capped at -2.0%
     ATR_TP1_MULT = 1.0          # v9.1 Rec #9: TP1 = 1×ATR (dynamic, was fixed 2×)
     ATR_TP_MULT = 2.5           # TP2/full exit = 2.5×ATR (extended runner target)
-    ATR_TRAIL_MULT = 1.0        # Trailing distance = 1.0x ATR
+    ATR_TRAIL_MULT = 1.5        # v9.5 R4: Trailing distance = 1.5x ATR (was 1.0x). Wider ATR trail prevents zig-zag noise from stopping out runners before reaching TP2.
     TRAIL_ACTIVATE_PCT = 1.5    # activate trailing early — catch momentum
     TRAIL_DISTANCE_PCT = 1.2    # tight trail to lock in gains
     MAX_HOLD_MINUTES = 180      # 3h max — momentum trades are fast

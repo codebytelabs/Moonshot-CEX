@@ -162,6 +162,7 @@ class RiskManager:
         self._consecutive_wins = 0
         self._pause_until: Optional[float] = None
         self._trade_history: list[dict] = []
+        self._symbol_history: dict[str, list[dict]] = {}
         # v7.7: Rolling-WR cooldown uses SESSION trades only, not historical
         # seed. Without this, a restart after any bad-luck streak triggers a
         # 60-min cooldown on the first cycle, locking the fresh-fixed bot out.
@@ -276,18 +277,6 @@ class RiskManager:
             else self.max_portfolio_exposure_pct,
         )
 
-        if open_count >= eff_max_positions:
-            return False, f"max_positions reached ({open_count}/{eff_max_positions})"
-
-        exposure_pct = (
-            current_exposure_usd / current_equity if current_equity > 0 else 0.0
-        )
-        if exposure_pct >= eff_max_exposure:
-            return (
-                False,
-                f"max_exposure reached ({exposure_pct:.1%} >= {eff_max_exposure:.1%})",
-            )
-
         # Drawdown recovery: if halted for N consecutive cycles, the peak is
         # likely stale/inflated (unrealized PnL pumped it up, then positions
         # closed at a loss). Reset peak to current equity so bot trades again.
@@ -335,6 +324,33 @@ class RiskManager:
         if self._pause_until and time.time() < self._pause_until:
             remaining = int(self._pause_until - time.time())
             return False, f"consecutive_loss_pause ({remaining}s remaining)"
+            
+        # v9.5 Per-symbol daily loss limit
+        if symbol and symbol in self._symbol_history:
+            cutoff = time.time() - 86400
+            symbol_trades = [t for t in self._symbol_history[symbol] if t["timestamp"] >= cutoff]
+            if symbol_trades:
+                total_loss_pct = sum(t["pnl_pct"] for t in symbol_trades)
+                if total_loss_pct <= -5.0:
+                    return False, f"symbol_daily_loss_limit({total_loss_pct:.1f}%)"
+
+        # v9.5 Correlation guard
+        if symbol and symbol != "BTC/USDT":
+            alt_count = sum(1 for s in (open_symbols or set()) if s != "BTC/USDT")
+            if alt_count >= 2:
+                return False, f"correlation_guard({alt_count}_alts_open)"
+
+        if open_count >= eff_max_positions:
+            return False, f"max_positions reached ({open_count}/{eff_max_positions})"
+
+        exposure_pct = (
+            current_exposure_usd / current_equity if current_equity > 0 else 0.0
+        )
+        if exposure_pct >= eff_max_exposure:
+            return (
+                False,
+                f"max_exposure reached ({exposure_pct:.1%} >= {eff_max_exposure:.1%})",
+            )
 
         self._refresh_day_stats(current_equity)
         day_pnl_pct = (
@@ -634,6 +650,7 @@ class RiskManager:
         pnl_pct: float,
         r_multiple: float,
         setup_type: Optional[str] = None,
+        symbol: Optional[str] = None,
     ):
         """Record trade outcome for Kelly and circuit breaker logic.
 
@@ -654,6 +671,17 @@ class RiskManager:
         )
         if len(self._trade_history) > 500:
             self._trade_history = self._trade_history[-500:]
+            
+        if symbol:
+            if symbol not in self._symbol_history:
+                self._symbol_history[symbol] = []
+            self._symbol_history[symbol].append({
+                "pnl_pct": pnl_pct,
+                "timestamp": int(time.time()),
+            })
+            # Cleanup old symbol trades
+            cutoff = time.time() - 86400
+            self._symbol_history[symbol] = [t for t in self._symbol_history[symbol] if t["timestamp"] >= cutoff]
 
         # v7.8.1: per-setup circuit breaker evaluation. Only evaluate the
         # setup that just closed. Pause for the configured minutes when the

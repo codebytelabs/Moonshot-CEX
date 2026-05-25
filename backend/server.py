@@ -57,6 +57,7 @@ from src.tools.moonshot_data_tool import MoonshotDataTool
 from src.tools.remember_tool import RememberTool
 from src.tools.load_skill_tool import LoadSkillTool
 from src.engines.carry_engine import FundingCarryEngine, FundingOpportunity
+from src.engines.live_carry_engine import LiveFundingCarryEngine
 from src.engines.relative_strength_engine import RelativeStrengthAsset, RelativeStrengthEngine
 from src.engines.stat_arb_engine import PairCandidate, StatArbEngine
 from src.portfolio.shadow_logger import ShadowIntentLogger
@@ -138,6 +139,7 @@ _futures_exchange: Optional[FuturesExchangeConnector] = None
 _futures_execution: Optional[FuturesExecutionCore] = None
 _leverage_engine: Optional[LeverageEngine] = None
 _carry_engine: Optional[FundingCarryEngine] = None
+_live_carry_engine: Optional[LiveFundingCarryEngine] = None
 _rs_engine: Optional[RelativeStrengthEngine] = None
 _stat_arb_engine: Optional[StatArbEngine] = None
 _shadow_logger: Optional[ShadowIntentLogger] = None
@@ -658,10 +660,15 @@ async def _startup():
         min_score_floor=cfg.mutator_min_score_floor,
         min_score_ceiling=cfg.mutator_min_score_ceiling,
     )
+    
+    global _live_carry_engine
+    _live_carry_engine = LiveFundingCarryEngine(cfg)
+    
     _bigbrother = BigBrotherAgent(
         risk_manager=_risk_manager,
         bayesian_engine=_bayesian,
         alerts=_alerts,
+        carry_engine=_live_carry_engine,
         regime_detection_interval_cycles=cfg.regime_detection_interval_cycles,
         bull_threshold=cfg.regime_bull_threshold,
         bear_threshold=cfg.regime_bear_threshold,
@@ -1564,7 +1571,7 @@ async def _run_cycle():
     # sufficient guardrails.  Keep a tiny dynamic minimum so Binance doesn't
     # reject sub-minimum orders.
     _eq = STATE.get("current_equity", equity)
-    _MIN_POSITION_USD = max(15.0, _eq * 0.04) if STATE.get("trading_mode") == "futures" else 15.0
+    _MIN_POSITION_USD = max(30.0, _eq * 0.04) if STATE.get("trading_mode") == "futures" else 30.0
     available_cash_usd = equity  # paper fallback: treat full equity as available
     _is_futures_cycle = STATE.get("trading_mode") == "futures" and _futures_exchange
     if not _skip_entries and _uses_exchange_account_state():
@@ -2059,6 +2066,25 @@ async def _run_cycle():
                 )
                 continue
 
+        # v9.5 R5: Minimum R:R gate — strategy signals only (analyzer has its own ≥1.8 gate).
+        # Skips low-ATR entries where the TP2 potential doesn't justify the SL risk.
+        # e.g. VWAP with ATR=0.8%: TP2=2%/SL=2% → R:R=1.0 → blocked.
+        if _is_strategy_signal:
+            _tp2_pct = float(setup.get("tp2_pct") or 0)
+            _sl_abs_pct = abs(float(setup.get("stop_loss_pct") or 0))
+            if _tp2_pct > 0 and _sl_abs_pct > 0:
+                _rr = _tp2_pct / _sl_abs_pct
+                if _rr < cfg.min_rr_ratio:
+                    trace["steps"].append(f"skip_rr:{symbol}:rr={_rr:.2f}")
+                    logger.info(
+                        f"[Swarm] {symbol} skipped: R:R {_rr:.2f} < min {cfg.min_rr_ratio:.1f} "
+                        f"(sl={_sl_abs_pct:.1f}% tp2={_tp2_pct:.1f}%)"
+                    )
+                    asyncio.create_task(
+                        _save_rejected_setup_to_db(setup, f"rr={_rr:.2f}<{cfg.min_rr_ratio}", "rr_gate")
+                    )
+                    continue
+
         # Use bot-only exposure/count for risk gates (exclude synced holdings)
         # v3.1: pass regime-specific position + exposure limits from BigBrother
         can_open, gate_reason = _risk_manager.can_open_position(
@@ -2217,6 +2243,7 @@ async def _run_cycle():
                 pnl_pct,
                 r_mult,
                 setup_type=exit_result.get("setup_type"),
+                symbol=exit_result.get("symbol"),
             )
             STATE["total_pnl_usd"] += pnl
             STATE["day_pnl_usd"] += pnl
@@ -2342,7 +2369,15 @@ async def _run_cycle():
             )
             for rpe in regime_protect_exits:
                 if rpe:
-                    await _record_trade(rpe)
+                    pnl = float(rpe.get("pnl_usd", 0))
+                    pnl_pct = float(rpe.get("pnl_pct", 0))
+                    r_mult = float(rpe.get("decision", {}).get("r_multiple", 0))
+                    _risk_manager.record_trade(
+                        pnl, pnl_pct, r_mult, setup_type=rpe.get("setup_type"), symbol=rpe.get("symbol")
+                    )
+                    STATE["total_pnl_usd"] += pnl
+                    STATE["day_pnl_usd"] += pnl
+                    await _save_trade_to_db(rpe)
         else:
             logger.info(f"[Swarm] Regime changed: {old_regime} → {STATE['regime']}")
 
@@ -2988,7 +3023,20 @@ async def _get_btc_ticker() -> Optional[dict]:
         markets = _exchange.exchange.markets or {}
         if btc_symbol not in markets:
             return None
-        return await _exchange.fetch_ticker(btc_symbol)
+        ticker = await _exchange.fetch_ticker(btc_symbol)
+        
+        # Add 5m return for emergency regime recheck
+        try:
+            klines = await _exchange.exchange.fetch_ohlcv(btc_symbol, timeframe="5m", limit=2)
+            if klines and len(klines) >= 2:
+                c_now = float(klines[-1][4])
+                c_prev = float(klines[-2][1]) # open of the first 5m candle
+                ret_5m = ((c_now - c_prev) / c_prev) * 100.0
+                ticker["5m_return"] = ret_5m
+        except Exception:
+            pass
+            
+        return ticker
     except Exception:
         return None
 
@@ -3627,7 +3675,7 @@ async def _recover_positions_from_db():
                 trade_filter["trading_mode"] = "futures"
             cursor = _db.trades.find(
                 trade_filter,
-                {"_id": 0, "pnl_usd": 1, "pnl_pct": 1, "setup_type": 1},
+                {"_id": 0, "pnl_usd": 1, "pnl_pct": 1, "setup_type": 1, "symbol": 1},
                 sort=[("saved_at", 1)],
                 limit=500,
             )
@@ -3637,7 +3685,7 @@ async def _recover_positions_from_db():
                 pct = float(t.get("pnl_pct") or 0)
                 r = pct / abs(cfg.stop_loss_pct) if cfg.stop_loss_pct else 0.0
                 _risk_manager.record_trade(
-                    pnl, pct, r, setup_type=t.get("setup_type")
+                    pnl, pct, r, setup_type=t.get("setup_type"), symbol=t.get("symbol")
                 )
             if trade_docs:
                 wr = (
