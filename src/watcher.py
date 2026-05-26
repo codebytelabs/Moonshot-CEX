@@ -181,10 +181,12 @@ class WatcherAgent:
         all_scored.sort(key=lambda x: x["score"], reverse=True)
 
         # Give shorts their own quota so they don't crowd out longs.
-        # In bear/choppy regimes both sides are active — give shorts 1/3 of top_n.
-        # In bull/sideways keep the smaller 1/4 quota (shorts are rare).
-        short_frac = 3 if regime in ("bear", "choppy") else 4
-        n_shorts = min(len(short_scored), max(2, self.top_n // short_frac)) if short_scored else 0
+        # In bear/choppy regimes favor shorts 60/40.
+        if regime in ("bear", "choppy"):
+            n_shorts = min(len(short_scored), int(self.top_n * 0.60)) if short_scored else 0
+        else:
+            short_frac = 4
+            n_shorts = min(len(short_scored), max(2, self.top_n // short_frac)) if short_scored else 0
         n_longs  = self.top_n - n_shorts
 
         top_longs  = sorted(long_scored,  key=lambda x: x["score"], reverse=True)[:n_longs]

@@ -63,7 +63,7 @@ REGIME_WEIGHTS = {
     # AND by zero strategy weight here.
     "bear":     {"ema_trend": 0.00, "vwap_momentum": 0.00, "bb_squeeze": 0.00, "bb_mean_rev": 0.00, "vwap_momentum_short": 1.00, "breakout_short": 1.00},
     "sideways": {"ema_trend": 0.00, "vwap_momentum": 1.00, "bb_squeeze": 0.00, "bb_mean_rev": 1.00, "vwap_momentum_short": 0.00, "breakout_short": 0.00},
-    "choppy":   {"ema_trend": 0.00, "vwap_momentum": 0.00, "bb_squeeze": 0.00, "bb_mean_rev": 0.00, "vwap_momentum_short": 0.00, "breakout_short": 0.00},
+    "choppy":   {"ema_trend": 0.00, "vwap_momentum": 0.00, "bb_squeeze": 0.00, "bb_mean_rev": 0.00, "vwap_momentum_short": 0.50, "breakout_short": 0.50},
 }
 
 # Minimum combined score to emit a signal

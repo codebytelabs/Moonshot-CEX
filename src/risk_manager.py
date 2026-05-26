@@ -117,6 +117,16 @@ SETUP_CIRCUIT_BREAKERS: dict[str, dict] = {
     # "momentum": {"window": 5, "max_wr": 0.20, "pause_minutes": 120},
 }
 
+TOP_50_BLUE_CHIPS = frozenset({
+    "BTC", "ETH", "USDT", "BNB", "SOL", "USDC", "XRP", "DOGE", "TON", 
+    "ADA", "SHIB", "AVAX", "TRX", "DOT", "BCH", "LINK", "MATIC", "NEAR", 
+    "LTC", "ICP", "LEO", "DAI", "UNI", "APT", "PEPE", "ETC", "XLM", "HBAR", 
+    "FIL", "STX", "ATOM", "ARB", "MNT", "CRO", "VET", "MKR", "OKB", "OP", 
+    "RNDR", "INJ", "GRT", "IMX", "TAO", "THETA", "FTM", "SUI", "WIF", "AR", 
+    "FET", "FLOKI", "SEI"
+})
+
+
 
 class RiskManager:
     """Multi-layer portfolio protection and position sizing."""
@@ -512,6 +522,15 @@ class RiskManager:
         size = max(size, _floor)
         size = min(size, max_single)  # final safety: respect equity cap after floor
 
+        # Tweak 5: Avoid illiquid traps. Cap notional to prevent being trapped in low volume.
+        if vol_usd > 0:
+            size = min(size, vol_usd * 0.005)
+
+        # Tweak 7: Cap max position to $80 notional for any token not in top-50 by market cap
+        base_symbol = symbol.split("/")[0] if symbol else ""
+        if base_symbol and base_symbol not in TOP_50_BLUE_CHIPS:
+            size = min(size, 80.0)
+
         logger.info(
             f"[Risk] {symbol} size=${size:.2f} "
             f"(base=${base_size:.2f} kelly=${kelly_size:.2f} risk=${risk_based:.2f} | "
@@ -608,6 +627,15 @@ class RiskManager:
         # Re-apply ALL ceilings after floor lift (order matters: the floor can
         # raise notional above any of the caps when equity is small).
         notional = min(notional, max_notional, 50_000.0)
+
+        # Tweak 5: Avoid illiquid traps. Cap notional to prevent being trapped in low volume.
+        if vol_usd > 0:
+            notional = min(notional, vol_usd * 0.005)
+
+        # Tweak 7: Cap max position to $80 notional for any token not in top-50 by market cap
+        base_symbol = symbol.split("/")[0] if symbol else ""
+        if base_symbol and base_symbol not in TOP_50_BLUE_CHIPS:
+            notional = min(notional, 80.0)
 
         logger.info(
             f"[Risk] {symbol} FUTURES size: notional=${notional:.2f} "
