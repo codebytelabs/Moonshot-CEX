@@ -25,6 +25,8 @@ v3.1 — Adaptive sizing:
 
 import time
 import math
+import threading
+import requests
 from typing import Optional
 from loguru import logger
 
@@ -205,6 +207,36 @@ class RiskManager:
         self._setup_pause_until: dict[str, float] = {}
         self._runtime_setup_size_mult: dict[str, float] = {}
         self._runtime_setup_pause_until: dict[str, float] = {}
+
+        self._top_200_blue_chips = set(TOP_100_BLUE_CHIPS)
+        self._update_thread = threading.Thread(target=self._blue_chips_updater_loop, daemon=True)
+        self._update_thread.start()
+
+    def _blue_chips_updater_loop(self):
+        """Continuously update the top 200 blue chips from CoinGecko every 24 hours."""
+        while True:
+            try:
+                url = "https://api.coingecko.com/api/v3/coins/markets"
+                params = {
+                    "vs_currency": "usd",
+                    "order": "market_cap_desc",
+                    "per_page": 200,
+                    "page": 1,
+                    "sparkline": "false"
+                }
+                headers = {"User-Agent": "Mozilla/5.0"}
+                response = requests.get(url, params=params, headers=headers, timeout=10)
+                response.raise_for_status()
+                data = response.json()
+                symbols = {item['symbol'].upper() for item in data}
+                if symbols:
+                    self._top_200_blue_chips = symbols
+                    logger.info(f"Updated Top 200 blue chips from CoinGecko. Total tracked: {len(self._top_200_blue_chips)}")
+            except Exception as e:
+                logger.error(f"Failed to update Top 200 blue chips: {e}")
+            
+            # Sleep for 24 hours
+            time.sleep(86400)
 
     def set_runtime_setup_overrides(
         self,
@@ -532,9 +564,9 @@ class RiskManager:
         if vol_usd > 0:
             size = min(size, vol_usd * 0.005)
 
-        # Tweak 7: Cap max position to $80 notional for any token not in top-100 by market cap
+        # Tweak 7: Cap max position to $80 notional for any token not in top-200 by market cap
         base_symbol = symbol.split("/")[0] if symbol else ""
-        if base_symbol and base_symbol not in TOP_100_BLUE_CHIPS:
+        if base_symbol and base_symbol not in self._top_200_blue_chips:
             size = min(size, 80.0)
 
         logger.info(
@@ -638,9 +670,9 @@ class RiskManager:
         if vol_usd > 0:
             notional = min(notional, vol_usd * 0.005)
 
-        # Tweak 7: Cap max position to $80 notional for any token not in top-100 by market cap
+        # Tweak 7: Cap max position to $80 notional for any token not in top-200 by market cap
         base_symbol = symbol.split("/")[0] if symbol else ""
-        if base_symbol and base_symbol not in TOP_100_BLUE_CHIPS:
+        if base_symbol and base_symbol not in self._top_200_blue_chips:
             notional = min(notional, 80.0)
 
         logger.info(
