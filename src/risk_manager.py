@@ -235,8 +235,8 @@ class RiskManager:
             except Exception as e:
                 logger.error(f"Failed to update Top 200 blue chips: {e}")
             
-            # Sleep for 24 hours
-            time.sleep(86400)
+            # Sleep for 6 hours
+            time.sleep(21600)
 
     def set_runtime_setup_overrides(
         self,
