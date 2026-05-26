@@ -1641,19 +1641,20 @@ async def _run_cycle():
     _choppy_min_ta = float(STATE.get("choppy_min_ta_score", 0.0))
     _current_regime = STATE.get("regime", "sideways")
 
-    # ── v9.4 Enhancement #1: Volatile+Choppy Entry Block ──────────────────
-    # 3-day forensic (May 20-22): 'volatile' mode = -$3.92 (60% WR, 20 trades).
-    # 'normal' mode = +$19.78 (100% WR, 15 trades). 100% of profit is from
-    # normal mode. The bot detects volatility perfectly but wasn't acting on it.
-    # Block ALL new entries when volatile+choppy — the combination is a proven loser.
+    # ── v9.4.1: Volatile+Choppy High-Conviction Gate ──────────────────────
+    # v9.4 blocked ALL entries during volatile+choppy. But crypto is choppy
+    # 52% of the time → bot sits idle for hours missing real setups.
+    # v9.4.1: Allow ONLY high-conviction blue-chip entries at half size.
+    # Gate: posterior ≥ 0.76, ta_score ≥ 65, top-200 blue chip, 50% size.
     _bb_mode = STATE.get("bigbrother_mode", "normal")
+    _volatile_choppy_gate = False
     if not _skip_entries and _bb_mode == "volatile" and _current_regime == "choppy":
-        trace["steps"].append("skip_entries:volatile_choppy_block")
+        _volatile_choppy_gate = True
+        trace["steps"].append("volatile_choppy_gate:active")
         logger.info(
-            f"[Cycle {cycle}] BLOCKED: volatile+choppy mode — "
-            f"sitting in cash until regime/mode improves."
+            f"[Cycle {cycle}] volatile+choppy — high-conviction gate ACTIVE "
+            f"(posterior≥0.76, ta≥65, blue-chip only, 50% size)"
         )
-        _skip_entries = True
 
     # ── BTC Trend Master Switch (v5.0 Wave Rider) ──────────────────────────
     # CORE STRATEGY: "Hop on the uptrend, make money, close when done, repeat."
@@ -1785,6 +1786,24 @@ async def _run_cycle():
             )
             continue
 
+        # ── v9.4.1: Volatile+Choppy gate — only high-conviction blue chips pass ──
+        if _volatile_choppy_gate:
+            _base_sym = symbol.split("/")[0] if symbol else ""
+            _is_blue = _base_sym in _risk_manager._top_200_blue_chips
+            if _setup_posterior < 0.76 or _setup_ta < 65 or not _is_blue:
+                trace["steps"].append(
+                    f"skip_vc_gate:{symbol}:post={_setup_posterior:.2f},ta={_setup_ta:.0f},blue={_is_blue}"
+                )
+                logger.info(
+                    f"[Swarm] {symbol} skipped by volatile+choppy gate: "
+                    f"posterior={_setup_posterior:.2f} ta={_setup_ta:.0f} blue_chip={_is_blue}"
+                )
+                continue
+            logger.info(
+                f"[Swarm] {symbol} PASSED volatile+choppy gate: "
+                f"posterior={_setup_posterior:.2f} ta={_setup_ta:.0f} (half-size)"
+            )
+
         # ── Pre-compute desired size (needed for both scale and new-entry paths) ──
         sl_pct = STATE.get("regime_params", {}).get("stop_loss_pct", cfg.stop_loss_pct)
         decision = setup.get("decision", {})
@@ -1875,6 +1894,13 @@ async def _run_cycle():
             size_usd *= _swarm_size_mult
             logger.info(
                 f"[Sizing] {symbol} swarm reduced sizing: {_swarm_size_mult:.0%}"
+            )
+
+        # v9.4.1: Half size during volatile+choppy gate
+        if _volatile_choppy_gate:
+            size_usd *= 0.5
+            logger.info(
+                f"[Sizing] {symbol} volatile+choppy gate: halved to ${size_usd:.2f}"
             )
 
         # Cap: use regime-dynamic max_single_pct (from BigBrother) instead of static config.
