@@ -117,13 +117,19 @@ SETUP_CIRCUIT_BREAKERS: dict[str, dict] = {
     # "momentum": {"window": 5, "max_wr": 0.20, "pause_minutes": 120},
 }
 
-TOP_50_BLUE_CHIPS = frozenset({
+TOP_100_BLUE_CHIPS = frozenset({
     "BTC", "ETH", "USDT", "BNB", "SOL", "USDC", "XRP", "DOGE", "TON", 
     "ADA", "SHIB", "AVAX", "TRX", "DOT", "BCH", "LINK", "MATIC", "NEAR", 
     "LTC", "ICP", "LEO", "DAI", "UNI", "APT", "PEPE", "ETC", "XLM", "HBAR", 
     "FIL", "STX", "ATOM", "ARB", "MNT", "CRO", "VET", "MKR", "OKB", "OP", 
     "RNDR", "INJ", "GRT", "IMX", "TAO", "THETA", "FTM", "SUI", "WIF", "AR", 
-    "FET", "FLOKI", "SEI"
+    "FET", "FLOKI", "SEI", "RUNE", "TIA", "BEAM", "JUP", "GALA", "AAVE", 
+    "ALGO", "QNT", "EGLD", "LDO", "BTT", "EOS", "FLOW", "SAND", "MANA", 
+    "AXS", "MINA", "XTZ", "KAS", "PYTH", "CHZ", "GMX", "DYDX", "CRV", 
+    "CAKE", "ZEC", "NEO", "KLAY", "IOTA", "TWT", "ZIL", "KAVA", "1INCH", 
+    "SNX", "COMP", "ROSE", "ENS", "ENJ", "BAT", "DASH", "XMR", "STETH", 
+    "FDUSD", "TUSD", "KCS", "XEC", "BSV", "GT", "PENDLE", "WLD", "BONK", 
+    "ORDI", "SATS"
 })
 
 
@@ -526,9 +532,9 @@ class RiskManager:
         if vol_usd > 0:
             size = min(size, vol_usd * 0.005)
 
-        # Tweak 7: Cap max position to $80 notional for any token not in top-50 by market cap
+        # Tweak 7: Cap max position to $80 notional for any token not in top-100 by market cap
         base_symbol = symbol.split("/")[0] if symbol else ""
-        if base_symbol and base_symbol not in TOP_50_BLUE_CHIPS:
+        if base_symbol and base_symbol not in TOP_100_BLUE_CHIPS:
             size = min(size, 80.0)
 
         logger.info(
@@ -632,9 +638,9 @@ class RiskManager:
         if vol_usd > 0:
             notional = min(notional, vol_usd * 0.005)
 
-        # Tweak 7: Cap max position to $80 notional for any token not in top-50 by market cap
+        # Tweak 7: Cap max position to $80 notional for any token not in top-100 by market cap
         base_symbol = symbol.split("/")[0] if symbol else ""
-        if base_symbol and base_symbol not in TOP_50_BLUE_CHIPS:
+        if base_symbol and base_symbol not in TOP_100_BLUE_CHIPS:
             notional = min(notional, 80.0)
 
         logger.info(
