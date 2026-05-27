@@ -164,6 +164,35 @@ class AnalyzerAgent:
                     )
                     return None
 
+        # ── SHORT: Anti-Squeeze Volatility Filter & Majors restriction ──
+        if direction == "short":
+            base_coin = symbol.split("/")[0].split(":")[0]
+            _major_short_pairs = {"BTC", "ETH", "SOL", "BNB", "DOGE", "XRP", "ADA"}
+            
+            if base_coin not in _major_short_pairs:
+                # If it's a minor altcoin, apply extremely strict volatility filter to prevent squeezes
+                _highs_1h = data_1h[:, 2]
+                _lows_1h = data_1h[:, 3]
+                if len(_highs_1h) >= 4:
+                    _recent_max_high = float(np.max(_highs_1h[-4:]))
+                    _recent_min_low = float(np.min(_lows_1h[-4:]))
+                    if _recent_min_low > 0:
+                        _volatility_pct = (_recent_max_high - _recent_min_low) / _recent_min_low * 100.0
+                        if _volatility_pct > 8.0:
+                            logger.info(
+                                f"[Analyzer] {symbol} SHORT BLOCKED: Minor altcoin high volatility ({_volatility_pct:.1f}% spread in 4h) — prone to short squeezes"
+                            )
+                            return None
+                        
+                # Additional strict filter for altcoins: 1H return shouldn't be positive at all (squeeze in progress)
+                _current_1h_close = float(data_1h[-1, 4])
+                _current_1h_open = float(data_1h[-1, 1])
+                if _current_1h_open > 0:
+                    _return_1h_alt = (_current_1h_close - _current_1h_open) / _current_1h_open * 100.0
+                    if _return_1h_alt > 0.5:
+                        logger.info(f"[Analyzer] {symbol} SHORT BLOCKED: Minor altcoin showing relief bounce ({_return_1h_alt:.1f}%)")
+                        return None
+
         # ── Momentum fast-track: >2% 1h return bypasses EMA/MACD gates ────────
         # When price is ACTUALLY pumping NOW, lagging indicators haven't confirmed.
         # But fast-track must verify the move is STILL ACTIVE — not a completed pump.
