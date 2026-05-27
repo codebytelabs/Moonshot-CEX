@@ -88,9 +88,11 @@ class AnalyzerAgent:
             logger.info(f"[Analyzer] {symbol} skip: insufficient OHLCV {tf_counts}")
             return None
 
+        direction = candidate.get("direction", "long")
+
         ta_scores = {}
         for tf, data in tf_data.items():
-            ta_scores[tf] = self._compute_tf_score(data)
+            ta_scores[tf] = self._compute_tf_score(data, direction=direction)
 
         # Momentum trading: 15m + 1h dominate — they catch real-time moves.
         # 4h defines trend direction but lags too much for entry timing.
@@ -112,17 +114,22 @@ class AnalyzerAgent:
 
         # ── v6.0 OVERHAUL: 4H EMA99 trend filter ──────────────────────────
         # Only go long when price is above 4H EMA99 (or within 2% tolerance).
+        # Only go short when price is below 4H EMA99 (or within 2% tolerance).
         # EMA99 captures the macro trend — trading against it is the #1 loss source.
-        # 2% tolerance allows early entries on tokens just breaking above the trend.
-        direction = candidate.get("direction", "long")
-        if direction == "long" and "4h" in tf_data:
+        if "4h" in tf_data:
             closes_4h = tf_data["4h"][:, 4]
             if len(closes_4h) >= 99:
                 ema99_4h = _ema(closes_4h, 99)
-                if closes_4h[-1] < ema99_4h * 0.98:
+                if direction == "long" and closes_4h[-1] < ema99_4h * 0.98:
                     logger.info(
                         f"[Analyzer] {symbol} BLOCKED: price {closes_4h[-1]:.6f} "
                         f"< 4H EMA99 {ema99_4h:.6f} * 0.98 (below macro trend)"
+                    )
+                    return None
+                elif direction == "short" and closes_4h[-1] > ema99_4h * 1.02:
+                    logger.info(
+                        f"[Analyzer] {symbol} SHORT BLOCKED: price {closes_4h[-1]:.6f} "
+                        f"> 4H EMA99 {ema99_4h:.6f} * 1.02 (above macro trend)"
                     )
                     return None
 
@@ -247,18 +254,34 @@ class AnalyzerAgent:
             if _rsi_1h < 30:
                 logger.info(f"[Analyzer] {symbol} BLOCKED: 1H RSI {_rsi_1h:.1f} severely oversold, trend structure broken")
                 return None
+                
+        elif direction == "short" and not _fast_track:
+            if "1h" not in tf_data:
+                logger.debug(f"[Analyzer] {symbol} SHORT filtered: missing 1h data")
+                return None
+            _c1h = tf_data["1h"][:, 4]
+            if len(_c1h) < 30:
+                logger.debug(f"[Analyzer] {symbol} SHORT filtered: insufficient 1h data")
+                return None
+                
+            # Basic Safety 1: No active pump catching (rockets)
+            _red_count = sum(1 for i in range(-5, 0) if _closes_5m[i] < _closes_5m[i - 1])
+            if _red_count < 1:
+                logger.info(f"[Analyzer] {symbol} SHORT BLOCKED: 5m candles actively pumping (0/5 red)")
+                return None
+                
+            # Basic Safety 2: Market isn't insanely overbought (RSI < 70)
+            # If RSI is 80+, it's a parabolic pump and too dangerous to short without fast-track
+            _rsi_1h = _compute_rsi(_c1h, 14)
+            if _rsi_1h > 70:
+                logger.info(f"[Analyzer] {symbol} SHORT BLOCKED: 1H RSI {_rsi_1h:.1f} severely overbought, wait for break")
+                return None
 
         # Setup classification
         setup_type = self._finalize_setup_type(
-            self._classify_setup(tf_data, ta_scores), _fast_track
+            self._classify_setup(tf_data, ta_scores, direction), _fast_track, direction
         )
         if setup_type is None:
-            return None
-        # ── v6.0 OVERHAUL: block short direction entirely ────────────────
-        # Trade data: momentum_short had negative expectancy across all regimes.
-        # Focus exclusively on long momentum setups.
-        if direction == "short":
-            logger.debug(f"[Analyzer] {symbol} BLOCKED: short direction disabled (v6.0 overhaul)")
             return None
 
         # Entry zone
@@ -284,6 +307,9 @@ class AnalyzerAgent:
         if direction == "long" and funding_rate > 0.001:
             logger.info(f"[Analyzer] {symbol} FUNDING PENALTY: 8h funding {funding_rate*100:.3f}% > 0.1%. Deducting 20 pts.")
             ta_score -= 20.0
+        elif direction == "short" and funding_rate < -0.001:
+            logger.info(f"[Analyzer] {symbol} SHORT FUNDING PENALTY: 8h funding {funding_rate*100:.3f}% < -0.1%. Deducting 20 pts.")
+            ta_score -= 20.0
 
         # ML features
         features = self._extract_ml_features(tf_data, candidate)
@@ -308,32 +334,50 @@ class AnalyzerAgent:
             "timestamp": int(time.time()),
         }
 
-    def _compute_tf_score(self, data: np.ndarray) -> float:
+    def _compute_tf_score(self, data: np.ndarray, direction: str = "long") -> float:
         closes = data[:, 4]
         volumes = data[:, 5]
         score = 0.0
 
         # RSI
         rsi = _compute_rsi(closes, 14)
-        if 45 <= rsi <= 70:
-            score += 20.0 * (1.0 - abs(rsi - 57.5) / 12.5)
-        elif rsi < 45:
-            score += max(0.0, 20.0 * (rsi - 30) / 15.0)
+        if direction == "long":
+            if 45 <= rsi <= 70:
+                score += 20.0 * (1.0 - abs(rsi - 57.5) / 12.5)
+            elif rsi < 45:
+                score += max(0.0, 20.0 * (rsi - 30) / 15.0)
+            else:
+                score += max(0.0, 20.0 * (80 - rsi) / 10.0)
         else:
-            score += max(0.0, 20.0 * (80 - rsi) / 10.0)
+            # Short direction: reward lower RSI (but not extreme oversold)
+            if 30 <= rsi <= 55:
+                score += 20.0 * (1.0 - abs(rsi - 42.5) / 12.5)
+            elif rsi > 55:
+                score += max(0.0, 20.0 * (70 - rsi) / 15.0)
+            else:
+                score += max(0.0, 20.0 * (rsi - 20) / 10.0)
 
         # MACD
         macd_hist = _compute_macd_hist(closes, 12, 26, 9)
-        score += min(20.0, max(0.0, macd_hist * 100.0)) if macd_hist > 0 else 0.0
+        if direction == "long":
+            score += min(20.0, max(0.0, macd_hist * 100.0)) if macd_hist > 0 else 0.0
+        else:
+            score += min(20.0, max(0.0, -macd_hist * 100.0)) if macd_hist < 0 else 0.0
 
         # EMA alignment
         ema9 = _ema(closes, 9)
         ema21 = _ema(closes, 21)
         ema50 = _ema(closes, 50) if len(closes) >= 50 else None
-        if ema50 is not None and ema9 > ema21 > ema50:
-            score += 20.0
-        elif ema9 > ema21:
-            score += 10.0
+        if direction == "long":
+            if ema50 is not None and ema9 > ema21 > ema50:
+                score += 20.0
+            elif ema9 > ema21:
+                score += 10.0
+        else:
+            if ema50 is not None and ema9 < ema21 < ema50:
+                score += 20.0
+            elif ema9 < ema21:
+                score += 10.0
 
         # Volume spike
         avg_vol = float(np.mean(volumes[-20:])) if len(volumes) >= 20 else float(np.mean(volumes))
@@ -344,16 +388,19 @@ class AnalyzerAgent:
         obv = _compute_obv(closes, volumes)
         if len(obv) >= 10:
             obv_slope = (obv[-1] - obv[-10]) / (abs(obv[-10]) + 1e-9)
-            score += min(20.0, max(0.0, obv_slope * 20.0))
+            if direction == "long":
+                score += min(20.0, max(0.0, obv_slope * 20.0))
+            else:
+                score += min(20.0, max(0.0, -obv_slope * 20.0))
 
         return min(100.0, score)
 
-    def _finalize_setup_type(self, setup_type: str, fast_track: bool) -> Optional[str]:
+    def _finalize_setup_type(self, setup_type: str, fast_track: bool, direction: str = "long") -> Optional[str]:
         if setup_type != "neutral":
             return setup_type
-        return "momentum" if fast_track else None
+        return ("momentum_short" if direction == "short" else "momentum") if fast_track else None
 
-    def _classify_setup(self, tf_data: dict, ta_scores: dict) -> str:
+    def _classify_setup(self, tf_data: dict, ta_scores: dict, direction: str = "long") -> str:
         score_5m = ta_scores.get("5m", 0.0)
         score_1h = ta_scores.get("1h", 0.0)
         score_4h = ta_scores.get("4h", 0.0)
@@ -381,33 +428,38 @@ class AnalyzerAgent:
         # runs, causing 100% neutral classification in sideways/bear markets.
         # New thresholds: achievable with moderate signals across timeframes.
 
-        # BREAKOUT: strong 4h + 1h alignment + volume expansion
-        if score_4h >= 50 and score_1h >= 40 and rsi >= 50 and vol_spike >= 1.3:
-            return "breakout"
+        if direction == "long":
+            # BREAKOUT: strong 4h + 1h alignment + volume expansion
+            if score_4h >= 50 and score_1h >= 40 and rsi >= 50 and vol_spike >= 1.3:
+                return "breakout"
 
-        # MOMENTUM: 4h trend established OR 1h+5m confluence OR relative-strength intra-day surge.
-        # RSI bounds match the 40-92 filter gate — tokens at RSI 72-90 are peak momentum, not top.
-        elif (
-            (score_4h >= 40 and score_1h >= 35 and 42 <= rsi <= 92)
-            or (score_4h >= 35 and score_5m >= 30 and 48 <= rsi <= 92)
-            or (score_5m >= 42 and score_1h >= 30 and 50 <= rsi <= 92)
-        ):
-            return "momentum"
+            # MOMENTUM: 4h trend established OR 1h+5m confluence OR relative-strength intra-day surge.
+            # RSI bounds match the 40-92 filter gate — tokens at RSI 72-90 are peak momentum, not top.
+            elif (
+                (score_4h >= 40 and score_1h >= 35 and 42 <= rsi <= 92)
+                or (score_4h >= 35 and score_5m >= 30 and 48 <= rsi <= 92)
+                or (score_5m >= 42 and score_1h >= 30 and 50 <= rsi <= 92)
+            ):
+                return "momentum"
 
-        # PULLBACK: strong 4h trend but RSI dipped — potential re-entry
-        elif score_4h >= 45 and rsi < 48:
-            return "pullback"
+            # PULLBACK: strong 4h trend but RSI dipped — potential re-entry
+            elif score_4h >= 45 and rsi < 48:
+                return "pullback"
 
-        # MEAN REVERSION: disabled in v6.0 overhaul (0% win rate in trade data)
-        # elif rsi < 35 and bb_width < 0.04:
-        #     return "mean_reversion"
-
-        # CONSOLIDATION BREAKOUT: volume surge out of tight range
-        elif bb_width < 0.035 and vol_spike >= 1.8:
-            return "consolidation_breakout"
-
+            # CONSOLIDATION BREAKOUT: volume surge out of tight range
+            elif bb_width < 0.035 and vol_spike >= 1.8:
+                return "consolidation_breakout"
         else:
-            return "neutral"
+            # MOMENTUM SHORT: 4h downtrend established OR 1h+5m bearish confluence
+            # RSI bounds mirror long momentum: peak downside momentum is RSI 15-35.
+            if (
+                (score_4h >= 40 and score_1h >= 35 and 8 <= rsi <= 58)
+                or (score_4h >= 35 and score_5m >= 30 and 8 <= rsi <= 52)
+                or (score_5m >= 42 and score_1h >= 30 and 8 <= rsi <= 50)
+            ):
+                return "momentum_short"
+
+        return "neutral"
 
     def _compute_entry_zone(
         self,
