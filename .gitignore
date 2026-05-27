@@ -26,3 +26,6 @@ reports/
 frontend/tsconfig.tsbuildinfo
 graphify-out/
 graphify_*
+scratch*.py
+test_cg.py
+analyze_trades.py
