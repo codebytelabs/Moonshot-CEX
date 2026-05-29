@@ -67,7 +67,7 @@ REGIME_WEIGHTS = {
 }
 
 # Minimum combined score to emit a signal
-MIN_SIGNAL_SCORE = 55.0
+MIN_SIGNAL_SCORE = 60.0
 
 
 class RegimeEngine:

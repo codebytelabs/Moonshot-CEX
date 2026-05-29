@@ -877,7 +877,7 @@ class RiskManager:
         mid-quality trade where trailing stop earns its keep).
         Still scales up strictly in drawdown to preserve capital.
         """
-        base_score = 42.0  # healthy baseline
+        base_score = 55.0  # healthy baseline (tightened for bear market)
         if drawdown > 0.15:
             return 68.0  # only the best setups when deep in drawdown
         elif drawdown > 0.10:
