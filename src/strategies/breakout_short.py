@@ -56,16 +56,18 @@ class BreakoutShortStrategy(BaseStrategy):
         self._cache_time = now
         return pairs
 
-    async def scan(self, regime: str = "sideways") -> list[StrategySignal]:
+    async def analyze(
+        self, symbol_data: dict[str, dict[str, list]], regime: str = "sideways"
+    ) -> list[StrategySignal]:
         if not self.enabled or not self.should_scan():
             return []
 
-        pairs = await self._get_pairs()
+        pairs = list(symbol_data.keys())
         if not pairs:
             return []
 
         try:
-            tickers = await self.exchange.fetch_tickers()
+            tickers = await self.exchange.fetch_tickers()  # Keep this for volume/price filter
         except Exception as e:
             logger.warning(f"[breakout_short] ticker fetch failed: {e}")
             return []
@@ -94,7 +96,7 @@ class BreakoutShortStrategy(BaseStrategy):
         }
 
         signals = []
-        short_tasks = [self._analyze_breakdown(sym, vol, last) for sym, vol, last, _ in short_candidates[:12]]
+        short_tasks = [self._analyze_breakdown(sym, vol, last, symbol_data.get(sym, {})) for sym, vol, last, _ in short_candidates[:12]]
         results = await asyncio.gather(*short_tasks, return_exceptions=True)
         for r in results:
             if isinstance(r, StrategySignal):
@@ -109,11 +111,15 @@ class BreakoutShortStrategy(BaseStrategy):
             logger.info(f"[breakout_short] {len(out)} signals: {[(s.symbol, s.direction) for s in out]}")
         return out
 
-    async def _analyze_breakdown(self, symbol: str, vol_usd: float, last_price: float) -> Optional[StrategySignal]:
-        candles_15m, candles_1h = await asyncio.gather(
-            self._fetch_candles(symbol, "15m", 50),
-            self._fetch_candles(symbol, "1h", 30),
-        )
+    async def _analyze_breakdown(self, symbol: str, vol_usd: float, last_price: float, sym_data: dict) -> Optional[StrategySignal]:
+        candles_15m = sym_data.get("15m", [])
+        candles_1h = sym_data.get("1h", [])
+        if not candles_15m or not candles_1h:
+            # Fallback if missing
+            candles_15m, candles_1h = await asyncio.gather(
+                self._fetch_candles(symbol, "15m", 50),
+                self._fetch_candles(symbol, "1h", 30),
+            )
         if len(candles_15m) < 20 or len(candles_1h) < 15:
             return None
 
