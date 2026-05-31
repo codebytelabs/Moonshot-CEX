@@ -56,6 +56,11 @@ class BreakoutShortStrategy(BaseStrategy):
         self._cache_time = now
         return pairs
 
+
+    async def scan(self, regime: str = "sideways") -> list[StrategySignal]:
+        # Satisfy BaseStrategy abstract method
+        return []
+
     async def analyze(
         self, symbol_data: dict[str, dict[str, list]], regime: str = "sideways"
     ) -> list[StrategySignal]:
