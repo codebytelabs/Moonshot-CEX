@@ -5,6 +5,28 @@ Format: **version → date → category → what changed → why**.
 
 ---
 
+## v9.5 — May 31, 2026 — CRASH LOOPS & BEAR FILTER FIX
+
+> **Mission:** Stabilize bot execution to prevent excessive crash loop restarts and add a definitive Bear filter to prevent false entries during negative expectancy phases.
+
+### Enhancement 1 — Bear Regime Hard Gate
+- **What changed:** Added explicit gating for `bear` regime in `backend/server.py` to prevent entering any new positions during a bear tape, overriding lower-level signals.
+- **Why:** The system previously allowed some strategies to leak through in bear regimes. The forensic analysis confirmed this caused consistent negative PnL, necessitating a hard gate.
+
+### Enhancement 2 — Trailing Stop & Analyzer Score Tightening (.env deployed)
+- **What changed:** Increased `TRAILING_STOP_ACTIVATE_PCT` to 1.5% and `DISTANCE` to 2.0%, and raised `ANALYZER_MIN_SCORE` to 50 in `.env`.
+- **Why:** To improve profit factor and reduce the occurrence of time-exit flat trades, optimizing for higher conviction entries and letting winners run slightly further before ratcheting.
+
+### Fix 1 — BreakoutShortStrategy Missing Scan Method
+- **What changed:** Added `scan` method implementation to `BreakoutShortStrategy` in `src/strategies/breakout_short.py`.
+- **Why:** Fixed a `TypeError: Can't instantiate abstract class BreakoutShortStrategy` that was triggering systemd crash loops upon service restart.
+
+### Fix 2 — Systemd Restart Limit (VM3)
+- **What changed:** Configured `StartLimitBurst=5` and `StartLimitIntervalSec=300` on the VM3 `moonshot-bot.service` file.
+- **Why:** Prevents the service from rapid crash-looping thousands of times (as witnessed) when an unhandled exception or missing method causes failure on boot.
+
+---
+
 ## v9.4 — May 22, 2026 — OFFENSIVE ENHANCEMENTS (Filtration & Greed)
 
 > **Mission:** Prevent paper cuts from highly volatile chop and aggressively lock in smaller gains before they reverse.

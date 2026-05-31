@@ -1321,14 +1321,12 @@ async def _run_cycle():
     # gate downstream. Real shorts are still blocked by SHORTS_ENABLED=false; this
     # just lets the signal reach the logger for 14-day hypothetical-PnL analysis.
     if current_regime == "bear":
-        _kept_shorts = [s for s in approved if s.get("direction") == "short"]
-        _dropped_longs = len(approved) - len(_kept_shorts)
-        approved = _kept_shorts
-        _regime_added = len(_kept_shorts)
+        _dropped_longs = len(approved)
+        approved = []
+        _regime_added = 0
         logger.info(
-            f"[Cycle {cycle}] v8.0 BEAR PAUSE: dropped {_dropped_longs} long signals "
-            f"(7-day data: 27% WR, -$273 in bear). v8.8: passing {len(_kept_shorts)} "
-            f"short signals through for shadow logging."
+            f"[Cycle {cycle}] BEAR REGIME HARD GATE: dropped {_dropped_longs} signals. "
+            f"Bear regime entries (long and short) are strictly forbidden until short strategies are proven."
         )
 
     # Old pipeline slots — in bear, only keep short signals (for shadow logging)
