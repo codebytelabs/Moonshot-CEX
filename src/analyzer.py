@@ -169,6 +169,10 @@ class AnalyzerAgent:
             base_coin = symbol.split("/")[0].split(":")[0]
             _major_short_pairs = {"BTC", "ETH", "SOL", "BNB", "DOGE", "XRP", "ADA"}
             
+            data_1h = tf_data.get("1h")
+            if data_1h is None:
+                return None
+                
             if base_coin not in _major_short_pairs:
                 # If it's a minor altcoin, apply extremely strict volatility filter to prevent squeezes
                 _highs_1h = data_1h[:, 2]
