@@ -4702,7 +4702,7 @@ async def autopilot():
 @app.post("/api/swarm/start")
 async def swarm_start():
     global _swarm_task
-    if STATE["running"]:
+    if STATE["running"] or (_swarm_task and not _swarm_task.done()):
         return {"status": "already_running"}
     STATE["running"] = True
     STATE["paused"] = False
@@ -4865,9 +4865,18 @@ async def close_all_positions():
 
 
 # ── Portfolio ────────────────────────────────────────────────────────────────
+_portfolio_cache: dict | None = None
+_portfolio_cache_time: float = 0.0
+
 @app.get("/api/portfolio")
 async def portfolio():
+    global _portfolio_cache, _portfolio_cache_time
+    now = time.time()
+
     if _uses_exchange_account_state():
+        if _portfolio_cache is not None and now - _portfolio_cache_time < 15.0:
+            return _portfolio_cache
+
         snapshot = await _get_exchange_account_snapshot()
         health = (
             _risk_manager.check_portfolio_health(snapshot["equity"])
@@ -4898,7 +4907,7 @@ async def portfolio():
             if _risk_manager:
                 _risk_manager.update_peak_equity(eq)
 
-        return {
+        res = {
             "equity": eq,
             "peak_equity": STATE.get("peak_equity", eq),
             "total_pnl_usd": round(total_pnl, 2),
@@ -4910,6 +4919,9 @@ async def portfolio():
             "health": health,
             "source": snapshot["source"],
         }
+        _portfolio_cache = res
+        _portfolio_cache_time = time.time()
+        return res
     open_pos = _position_manager.get_open_positions() if _position_manager else []
     health = (
         _risk_manager.check_portfolio_health(STATE["current_equity"])
