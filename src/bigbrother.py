@@ -262,6 +262,7 @@ class BigBrotherAgent:
         open_count: int,
         closed_trades: list[dict],
         btc_ticker: Optional[dict] = None,
+        alt_breadth: Optional[dict] = None,
     ) -> dict:
         """
         Run one supervision cycle.
@@ -284,7 +285,7 @@ class BigBrotherAgent:
 
         # Regime detection (every N cycles)
         if self._cycle_count % self.regime_interval == 0:
-            new_regime = self._detect_regime(btc_ticker, closed_trades)
+            new_regime = self._detect_regime(btc_ticker, closed_trades, alt_breadth=alt_breadth)
             
             # Regime Confirmation Delay for choppy/sideways
             if new_regime != self.regime:
@@ -433,7 +434,10 @@ class BigBrotherAgent:
         }
 
     def _detect_regime(
-        self, btc_ticker: Optional[dict], closed_trades: list[dict]
+        self,
+        btc_ticker: Optional[dict],
+        closed_trades: list[dict],
+        alt_breadth: Optional[dict] = None,
     ) -> str:
         """
         v5.0 Wave Rider regime detector — MARKET-ONLY signals.
@@ -471,6 +475,16 @@ class BigBrotherAgent:
         # Choppy = BTC in tight range with no clear direction.
         # Uses ONLY BTC price action, NOT bot win rate (which caused doom loop).
         if primary == "sideways" and -1.2 < btc_change < 1.2:
+            # v9.7: Alt-breadth rally override — broad alt strength despite flat BTC
+            if alt_breadth:
+                _pct_up5 = float(alt_breadth.get("pct_up5") or 0.0)
+                _median_24h = float(alt_breadth.get("median_24h") or 0.0)
+                if _pct_up5 >= 0.20 or _median_24h >= 2.5:
+                    logger.info(
+                        f"[BigBrother] ALT RALLY OVERRIDE: pct_up5={_pct_up5:.1%} "
+                        f"median_24h={_median_24h:+.2f}% → sideways (not choppy)"
+                    )
+                    return "sideways"
             # BTC in a very tight range → likely choppy/whipsaw market
             logger.debug(
                 f"[BigBrother] Choppy detected: btc={btc_change:+.1f}% (tight range)"

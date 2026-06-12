@@ -594,6 +594,7 @@ async def _startup():
         redis=_redis,
         min_volume_24h_usd=cfg.watcher_min_volume_24h_usd,
         top_n=cfg.watcher_top_n,
+        shorts_enabled=cfg.shorts_enabled,
     )
     _analyzer = AnalyzerAgent(
         exchange=_exchange,
@@ -1643,7 +1644,7 @@ async def _run_cycle():
     # v9.4 blocked ALL entries during volatile+choppy. But crypto is choppy
     # 52% of the time → bot sits idle for hours missing real setups.
     # v9.4.1: Allow ONLY high-conviction blue-chip entries at half size.
-    # Gate: posterior ≥ 0.76, ta_score ≥ 65, top-200 blue chip, 50% size.
+    # Gate: posterior ≥ 0.72, ta_score ≥ 65, blue-chip OR ta≥72, 50% size.
     _bb_mode = STATE.get("bigbrother_mode", "normal")
     _volatile_choppy_gate = False
     if not _skip_entries and _bb_mode == "volatile" and _current_regime == "choppy":
@@ -1651,7 +1652,7 @@ async def _run_cycle():
         trace["steps"].append("volatile_choppy_gate:active")
         logger.info(
             f"[Cycle {cycle}] volatile+choppy — high-conviction gate ACTIVE "
-            f"(posterior≥0.76, ta≥65, blue-chip only, 50% size)"
+            f"(posterior≥0.72, ta≥65, blue-chip or ta≥72, 50% size)"
         )
 
     # ── BTC Trend Master Switch (v5.0 Wave Rider) ──────────────────────────
@@ -1788,13 +1789,14 @@ async def _run_cycle():
         if _volatile_choppy_gate:
             _base_sym = symbol.split("/")[0] if symbol else ""
             _is_blue = _base_sym in _risk_manager._top_200_blue_chips
-            if _setup_posterior < 0.76 or _setup_ta < 65 or not _is_blue:
+            if _setup_posterior < 0.72 or _setup_ta < 65 or not (_is_blue or _setup_ta >= 72):
                 trace["steps"].append(
                     f"skip_vc_gate:{symbol}:post={_setup_posterior:.2f},ta={_setup_ta:.0f},blue={_is_blue}"
                 )
                 logger.info(
                     f"[Swarm] {symbol} skipped by volatile+choppy gate: "
-                    f"posterior={_setup_posterior:.2f} ta={_setup_ta:.0f} blue_chip={_is_blue}"
+                    f"posterior={_setup_posterior:.2f} ta={_setup_ta:.0f} "
+                    f"blue_chip={_is_blue} ta_pass={_setup_ta >= 72}"
                 )
                 continue
             logger.info(
@@ -2325,6 +2327,7 @@ async def _run_cycle():
         open_count=_position_manager.open_count,
         closed_trades=closed_history,
         btc_ticker=btc_ticker,
+        alt_breadth=getattr(_watcher, "last_breadth", None),
     )
     old_regime = STATE.get("regime", "sideways")
     STATE["regime"] = bb_result["regime"]

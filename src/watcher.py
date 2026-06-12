@@ -50,12 +50,15 @@ class WatcherAgent:
         redis: Optional[RedisClient] = None,
         min_volume_24h_usd: float = 2_000_000.0,
         top_n: int = 20,
+        shorts_enabled: bool = True,
     ):
         self.exchange = exchange
         self.redis = redis
         self.min_volume_usd = min_volume_24h_usd
         self.top_n = top_n
+        self.shorts_enabled = shorts_enabled
         self._scan_count = 0
+        self.last_breadth: dict = {}
 
     async def scan(self, regime: str = "sideways", futures_mode: bool = False) -> list[dict]:
         """
@@ -74,6 +77,28 @@ class WatcherAgent:
             return []
 
         usdt_pairs = self.exchange.get_usdt_pairs()
+
+        # ── Alt breadth (v9.7): market-wide 24h momentum distribution ─────────
+        pct_changes: list[float] = []
+        for symbol in usdt_pairs:
+            if symbol not in tickers:
+                continue
+            base = symbol.replace("/USDT", "")
+            if base in _STABLE_BASES:
+                continue
+            pct_changes.append(float(tickers[symbol].get("percentage") or 0.0))
+        n_breadth = len(pct_changes)
+        pct_up5 = (sum(1 for p in pct_changes if p >= 5.0) / n_breadth) if n_breadth else 0.0
+        median_24h = float(np.median(pct_changes)) if n_breadth else 0.0
+        self.last_breadth = {
+            "pct_up5": round(pct_up5, 4),
+            "median_24h": round(median_24h, 2),
+            "n": n_breadth,
+            "ts": time.time(),
+        }
+        logger.info(
+            f"[Watcher] Breadth: pct_up5={pct_up5:.1%} median_24h={median_24h:+.2f}% n={n_breadth}"
+        )
 
         # ── In BEAR/CHOPPY regimes: lower volume bar & cast wider net ──────────
         bear_mode = regime in ("bear", "choppy")
@@ -181,9 +206,12 @@ class WatcherAgent:
         all_scored.sort(key=lambda x: x["score"], reverse=True)
 
         # Give shorts their own quota so they don't crowd out longs.
-        # In bear/choppy regimes favor shorts 60/40.
+        # In bear/choppy regimes favor shorts 60/40 (cap at 5 when shorts disabled).
         if regime in ("bear", "choppy"):
-            n_shorts = min(len(short_scored), int(self.top_n * 0.60)) if short_scored else 0
+            if not self.shorts_enabled:
+                n_shorts = min(len(short_scored), 5) if short_scored else 0
+            else:
+                n_shorts = min(len(short_scored), int(self.top_n * 0.60)) if short_scored else 0
         else:
             short_frac = 4
             n_shorts = min(len(short_scored), max(2, self.top_n // short_frac)) if short_scored else 0

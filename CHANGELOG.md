@@ -5,6 +5,24 @@ Format: **version → date → category → what changed → why**.
 
 ---
 
+## v9.7 — Jun 12, 2026 — ALT-BREADTH RALLY & SLOT REBALANCE
+
+> **Mission:** Stop misclassifying broad alt rallies as choppy when BTC is flat, rebalance watcher slots when shorts are disabled, and soften the volatile+choppy entry gate so high-TA mid-caps can pass.
+
+### Fix 1 — Alt-Breadth Rally Override
+- **What changed:** `WatcherAgent.scan()` computes market breadth (`pct_up5`, `median_24h`) each scan and stores `last_breadth`. `BigBrotherAgent._detect_regime()` accepts `alt_breadth` — if choppy would trigger but ≥20% of alts are up 5%+ OR median 24h ≥ +2.5%, regime stays `sideways` with `ALT RALLY OVERRIDE` log.
+- **Why:** Flat BTC in a tight range was forcing choppy/volatile mode during genuine alt-led rallies, blocking entries and over-weighting short slots.
+
+### Fix 2 — Watcher Slot Rebalance (Shorts Disabled)
+- **What changed:** `WatcherAgent` accepts `shorts_enabled` (default True). In bear/choppy regimes when shorts are disabled, short slot quota capped at 5 instead of 60% of `top_n`.
+- **Why:** With `SHORTS_ENABLED=false`, 60% short slots were wasted on tokens that would never be traded, starving long candidates.
+
+### Fix 3 — Soften v9.4.1 Volatile+Choppy Gate
+- **What changed:** Posterior threshold lowered 0.76 → 0.72. Blue-chip requirement relaxed to blue-chip OR `ta_score ≥ 72`.
+- **Why:** Gate was too strict — blocked valid mid-cap setups with strong TA during volatile chop.
+
+---
+
 ## v9.5 — May 31, 2026 — CRASH LOOPS & BEAR FILTER FIX
 
 > **Mission:** Stabilize bot execution to prevent excessive crash loop restarts and add a definitive Bear filter to prevent false entries during negative expectancy phases.
