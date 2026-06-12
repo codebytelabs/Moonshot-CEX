@@ -210,8 +210,8 @@ class VWAPMomentumStrategy(BaseStrategy):
             setup_type="vwap_momentum_breakout",
             reason=f"VWAP breakout: {vwap_distance_pct:.2f}%, Vol: {vol_ratio:.1f}x",
             timeframe="1h",
-            trail_activate_pct=self.TRAIL_ACTIVATE_PCT,
-            trail_distance_pct=self.TRAIL_DISTANCE_PCT,
+            trail_activate_pct=self.config.get("trail_activate_pct", self.TRAIL_ACTIVATE_PCT),
+            trail_distance_pct=self.config.get("trail_distance_pct", self.TRAIL_DISTANCE_PCT),
             trail_distance_price=atr_val * self.ATR_TRAIL_MULT,
             max_hold_minutes=self.MAX_HOLD_MINUTES,
         )
@@ -232,9 +232,11 @@ class VWAPMomentumStrategy(BaseStrategy):
         hold_h = float(position.get("hold_time_hours", 0))
 
         # Tight trailing stop — lock in momentum gains
-        if peak_pnl >= self.TRAIL_ACTIVATE_PCT:
+        _activate = self.config.get("trail_activate_pct", self.TRAIL_ACTIVATE_PCT)
+        _dist = self.config.get("trail_distance_pct", self.TRAIL_DISTANCE_PCT)
+        if peak_pnl >= _activate:
             drawdown = peak_pnl - pnl_pct
-            if drawdown >= self.TRAIL_DISTANCE_PCT:
+            if drawdown >= _dist:
                 return "vwap_momentum_trail"
 
         # Quick time exit — momentum is fast

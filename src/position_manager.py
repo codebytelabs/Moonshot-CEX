@@ -201,6 +201,8 @@ class PositionManager:
         self._symbol_entry_times: dict[str, list[float]] = {}
         # Track consecutive exit failures per position — ghost-close after 3
         self._exit_failure_count: dict[str, int] = {}
+        # Concurrency guard for overlapping swarm tasks
+        self._pending_entries: set[str] = set()
 
     # ── Exchange-side stop-loss management ─────────────────────────────────
     # Places STOP_MARKET orders on Binance so positions are protected even
@@ -447,114 +449,125 @@ class PositionManager:
             )
             return None
 
-        if direction == "long":
-            stop_loss = float(
-                entry_zone.get("stop_loss", price * 0.94)
-            )  # fallback: 6% below entry
-        else:
-            stop_loss = float(
-                entry_zone.get("stop_loss", price * 1.06)
-            )  # short: 6% above entry
-
-        if price <= 0:
-            logger.warning(f"[PM] Skipping {symbol}: invalid price {price}")
+        # Concurrency guard: block simultaneous entry attempts from overlapping loops
+        if symbol in self._pending_entries:
+            logger.warning(
+                f"[PM] BLOCKED concurrent open for {symbol} — an entry is already in flight"
+            )
             return None
-
-        # Enforce minimum SL distance — strategies (esp. ATR-based) can emit
-        # too-tight stops in low-vol chop, which produces -0.7% SLs that get
-        # killed by normal noise. This widens the exchange SL to the floor too.
-        _min_sl_pct = float(getattr(_pm_cfg, "min_strategy_stop_loss_pct", -2.0))
-        if _min_sl_pct < 0 and price > 0:
-            _min_dist = price * abs(_min_sl_pct) / 100.0
-            if direction == "long":
-                _floor_sl = price - _min_dist
-                if stop_loss > _floor_sl:
-                    logger.info(
-                        f"[PM] {symbol} entry SL widened {stop_loss:.6f}→{_floor_sl:.6f} "
-                        f"({_min_sl_pct:.2f}% floor)"
-                    )
-                    stop_loss = _floor_sl
-            else:
-                _floor_sl = price + _min_dist
-                if stop_loss < _floor_sl:
-                    logger.info(
-                        f"[PM] {symbol} entry SL widened {stop_loss:.6f}→{_floor_sl:.6f} "
-                        f"({_min_sl_pct:.2f}% floor)"
-                    )
-                    stop_loss = _floor_sl
-
-        if direction == "long":
-            risk_per_unit = price - stop_loss
-            take_profit_1 = price + tier1_r * risk_per_unit
-            take_profit_2 = price + tier2_r * risk_per_unit
-        else:
-            risk_per_unit = stop_loss - price
-            take_profit_1 = price - tier1_r * risk_per_unit
-            take_profit_2 = price - tier2_r * risk_per_unit
-
-        entry_side = "buy" if direction == "long" else "sell"
-
+        
+        self._pending_entries.add(symbol)
         try:
-            # Build kwargs — FuturesExecutionCore accepts leverage/direction
-            entry_kwargs = dict(
+            if direction == "long":
+                stop_loss = float(
+                    entry_zone.get("stop_loss", price * 0.94)
+                )  # fallback: 6% below entry
+            else:
+                stop_loss = float(
+                    entry_zone.get("stop_loss", price * 1.06)
+                )  # short: 6% above entry
+
+            if price <= 0:
+                logger.warning(f"[PM] Skipping {symbol}: invalid price {price}")
+                return None
+
+            # Enforce minimum SL distance — strategies (esp. ATR-based) can emit
+            # too-tight stops in low-vol chop, which produces -0.7% SLs that get
+            # killed by normal noise. This widens the exchange SL to the floor too.
+            _min_sl_pct = float(getattr(_pm_cfg, "min_strategy_stop_loss_pct", -2.0))
+            if _min_sl_pct < 0 and price > 0:
+                _min_dist = price * abs(_min_sl_pct) / 100.0
+                if direction == "long":
+                    _floor_sl = price - _min_dist
+                    if stop_loss > _floor_sl:
+                        logger.info(
+                            f"[PM] {symbol} entry SL widened {stop_loss:.6f}→{_floor_sl:.6f} "
+                            f"({_min_sl_pct:.2f}% floor)"
+                        )
+                        stop_loss = _floor_sl
+                else:
+                    _floor_sl = price + _min_dist
+                    if stop_loss < _floor_sl:
+                        logger.info(
+                            f"[PM] {symbol} entry SL widened {stop_loss:.6f}→{_floor_sl:.6f} "
+                            f"({_min_sl_pct:.2f}% floor)"
+                        )
+                        stop_loss = _floor_sl
+
+            if direction == "long":
+                risk_per_unit = price - stop_loss
+                take_profit_1 = price + tier1_r * risk_per_unit
+                take_profit_2 = price + tier2_r * risk_per_unit
+            else:
+                risk_per_unit = stop_loss - price
+                take_profit_1 = price - tier1_r * risk_per_unit
+                take_profit_2 = price - tier2_r * risk_per_unit
+
+            entry_side = "buy" if direction == "long" else "sell"
+
+            try:
+                # Build kwargs — FuturesExecutionCore accepts leverage/direction
+                entry_kwargs = dict(
+                    symbol=symbol,
+                    side=entry_side,
+                    amount_usd=amount_usd,
+                    price=price,
+                    setup_type=setup.get("setup_type", "unknown"),
+                )
+                if leverage > 1:
+                    entry_kwargs["leverage"] = leverage
+                    entry_kwargs["direction"] = direction
+                fill = await self.execution.enter_position(**entry_kwargs)
+            except Exception as e:
+                logger.error(f"[PM] Entry failed for {symbol}: {e}")
+                return None
+
+            fill_price = fill["filled_price"]
+            fill_amount = fill["filled_amount"]
+            # Use actual leverage from fill (may differ from requested if
+            # set_leverage fell back on -4028 for limited-bracket symbols)
+            actual_leverage = int(fill.get("leverage", leverage))
+
+            pos = Position(
                 symbol=symbol,
-                side=entry_side,
-                amount_usd=amount_usd,
-                price=price,
+                entry_price=fill_price,
+                amount=fill_amount,
+                amount_usd=fill["amount_usd"],
+                stop_loss=stop_loss,
+                take_profit_1=take_profit_1,
+                take_profit_2=take_profit_2,
                 setup_type=setup.get("setup_type", "unknown"),
+                decision=setup.get("decision", {}),
+                entry_fill=fill,
+                side=direction,
+                leverage=actual_leverage,
             )
-            if leverage > 1:
-                entry_kwargs["leverage"] = leverage
-                entry_kwargs["direction"] = direction
-            fill = await self.execution.enter_position(**entry_kwargs)
-        except Exception as e:
-            logger.error(f"[PM] Entry failed for {symbol}: {e}")
-            return None
-
-        fill_price = fill["filled_price"]
-        fill_amount = fill["filled_amount"]
-        # Use actual leverage from fill (may differ from requested if
-        # set_leverage fell back on -4028 for limited-bracket symbols)
-        actual_leverage = int(fill.get("leverage", leverage))
-
-        pos = Position(
-            symbol=symbol,
-            entry_price=fill_price,
-            amount=fill_amount,
-            amount_usd=fill["amount_usd"],
-            stop_loss=stop_loss,
-            take_profit_1=take_profit_1,
-            take_profit_2=take_profit_2,
-            setup_type=setup.get("setup_type", "unknown"),
-            decision=setup.get("decision", {}),
-            entry_fill=fill,
-            side=direction,
-            leverage=actual_leverage,
-        )
-        # Propagate strategy-specific exit params so _tick_position uses them
-        _strat_exit = setup.get("strategy_exit_params", {})
-        if _strat_exit:
-            pos.strategy_exit_params = _strat_exit
+            # Propagate strategy-specific exit params so _tick_position uses them
+            _strat_exit = setup.get("strategy_exit_params", {})
+            if _strat_exit:
+                pos.strategy_exit_params = _strat_exit
+                logger.info(
+                    f"[PM] {symbol} strategy exit params: "
+                    f"sl={_strat_exit.get('stop_loss_pct')}% "
+                    f"trail={_strat_exit.get('trail_activate_pct')}/{_strat_exit.get('trail_distance_pct')}% "
+                    f"max_hold={_strat_exit.get('max_hold_minutes')}min"
+                )
+            self._positions[pos.id] = pos
+            self._record_entry(symbol)
+            active_positions.set(len(self._positions))
             logger.info(
-                f"[PM] {symbol} strategy exit params: "
-                f"sl={_strat_exit.get('stop_loss_pct')}% "
-                f"trail={_strat_exit.get('trail_activate_pct')}/{_strat_exit.get('trail_distance_pct')}% "
-                f"max_hold={_strat_exit.get('max_hold_minutes')}min"
+                f"[PM] OPENED {symbol} {pos.side} {actual_leverage}x id={pos.id} "
+                f"entry={fill_price:.6f} sl={stop_loss:.6f} "
+                f"tp1={take_profit_1:.6f} amount=${fill['amount_usd']:.2f}"
+                f"{' liq=' + f'{pos.liquidation_price:.6f}' if pos.liquidation_price > 0 else ''}"
             )
-        self._positions[pos.id] = pos
-        self._record_entry(symbol)
-        active_positions.set(len(self._positions))
-        logger.info(
-            f"[PM] OPENED {symbol} {pos.side} {actual_leverage}x id={pos.id} "
-            f"entry={fill_price:.6f} sl={stop_loss:.6f} "
-            f"tp1={take_profit_1:.6f} amount=${fill['amount_usd']:.2f}"
-            f"{' liq=' + f'{pos.liquidation_price:.6f}' if pos.liquidation_price > 0 else ''}"
-        )
 
-        # Place exchange-side stop-loss order (futures only)
-        await self._place_exchange_sl(pos)
+            # Place exchange-side stop-loss order (futures only)
+            await self._place_exchange_sl(pos)
 
-        return pos
+            return pos
+        finally:
+            self._pending_entries.discard(symbol)
 
     async def pyramid_add(
         self, pos: Position, current_price: float, add_usd: float
@@ -885,11 +898,12 @@ class PositionManager:
         pnl_pct = pos.current_pnl_pct(current_price)
         r_multiple = pos.current_r_multiple(current_price)
 
-        # ── Early Breakeven Ratchet (+0.8% MFE) ─────────────────────────────
-        # v9.5 R5: Tighten early breakeven ratchet. Move SL to BE+0.5% after +0.8% MFE.
+        # ── Early Breakeven Ratchet (+0.5% MFE) ─────────────────────────────
+        # v9.6: Lowered 0.8→0.5% — live data: 56% of losses were faded winners
+        # peaking +0.2–0.5% before reversing; 0.8% threshold missed most of them.
         if pos.side == "long" and pos.highest_price > pos.entry_price:
             _mfe_pct = 100.0 * (pos.highest_price - pos.entry_price) / pos.entry_price
-            if _mfe_pct >= 0.8:
+            if _mfe_pct >= 0.5:
                 _be_stop = pos.entry_price * 1.005
                 _safe_gap = 1.001  # new SL must be >0.1% below current price
                 if _be_stop > pos.stop_loss and current_price > _be_stop * _safe_gap:
@@ -900,7 +914,7 @@ class PositionManager:
                     await self._update_exchange_sl(pos, pos.stop_loss)
         elif pos.side == "short" and pos.lowest_price < pos.entry_price:
             _mfe_pct = 100.0 * (pos.entry_price - pos.lowest_price) / pos.entry_price
-            if _mfe_pct >= 0.8:
+            if _mfe_pct >= 0.5:
                 _be_stop = pos.entry_price * 0.995
                 _safe_gap = 0.999  # new SL must be >0.1% above current price
                 if _be_stop < pos.stop_loss and pos.stop_loss > 0 and current_price < _be_stop * _safe_gap:
@@ -1129,14 +1143,13 @@ class PositionManager:
                 pos, current_price, "time_exit_hard_cap", pos.amount
             )
 
-        # Tier 1 — partial exit when price hits dynamic TP1 (or R ≥ 1.0 as fallback)
-        # v7.7: Fallback lowered 2.0 → 1.0 to match new TIER1_R_MULTIPLE=1.0
-        # With dynamic TP trailing, TP1 ratchets up as price makes new highs,
-        # so the partial exit fires at a higher price on strong runners.
+        # Tier 1 — partial exit only when price hits dynamic TP1.
+        # v9.6: Removed R≥1.0 fallback — live data showed 98 tier1 clips at $0.19 avg
+        # vs 23 exchange-trail exits at $2.27 avg; early R-fallback prevented runners.
         _tp1_hit = (pos.side == "long" and current_price >= pos.take_profit_1) or (
             pos.side == "short" and current_price <= pos.take_profit_1
         )
-        if not pos.tier1_done and (_tp1_hit or r_multiple >= 1.0):
+        if not pos.tier1_done and _tp1_hit:
             tier1_amount = pos.amount * self.tier1_exit_pct
             result = await self._execute_partial_exit(
                 pos, current_price, "tier1", tier1_amount
