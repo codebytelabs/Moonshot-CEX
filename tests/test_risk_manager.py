@@ -23,6 +23,12 @@ def make_rm(
     max_kelly_fraction=0.25,
     min_trades_for_kelly=30,
     initial_equity=1000.0,
+    correlation_guard_max_alts_bull=4,
+    correlation_guard_max_alts_sideways=3,
+    correlation_guard_max_alts_bear=2,
+    correlation_guard_max_alts_choppy=1,
+    correlation_guard_bull_hot_breadth_pct=50.0,
+    correlation_guard_max_alts_bull_hot=5,
 ) -> RiskManager:
     return RiskManager(
         max_positions=max_positions,
@@ -37,6 +43,12 @@ def make_rm(
         max_kelly_fraction=max_kelly_fraction,
         min_trades_for_kelly=min_trades_for_kelly,
         initial_equity=initial_equity,
+        correlation_guard_max_alts_bull=correlation_guard_max_alts_bull,
+        correlation_guard_max_alts_sideways=correlation_guard_max_alts_sideways,
+        correlation_guard_max_alts_bear=correlation_guard_max_alts_bear,
+        correlation_guard_max_alts_choppy=correlation_guard_max_alts_choppy,
+        correlation_guard_bull_hot_breadth_pct=correlation_guard_bull_hot_breadth_pct,
+        correlation_guard_max_alts_bull_hot=correlation_guard_max_alts_bull_hot,
     )
 
 
@@ -59,6 +71,42 @@ def test_can_open_blocks_max_positions():
     )
     assert allowed is False
     assert "max_positions" in reason
+
+
+def test_correlation_guard_regime_bull_allows_four_alts():
+    rm = make_rm(max_positions=6, correlation_guard_max_alts_bull=4)
+    open_syms = {"ASR/USDT:USDT", "MOVR/USDT:USDT", "OG/USDT:USDT"}
+    allowed, reason = rm.can_open_position(
+        current_equity=1000.0,
+        open_count=3,
+        current_exposure_usd=100.0,
+        symbol="SUPER/USDT:USDT",
+        open_symbols=open_syms,
+        regime_max_positions=4,
+        regime="bull",
+    )
+    assert allowed is True, reason
+
+
+def test_correlation_guard_blocks_fifth_alt_in_bull():
+    rm = make_rm(max_positions=6, correlation_guard_max_alts_bull=4)
+    open_syms = {
+        "A/USDT:USDT",
+        "B/USDT:USDT",
+        "C/USDT:USDT",
+        "D/USDT:USDT",
+    }
+    allowed, reason = rm.can_open_position(
+        current_equity=1000.0,
+        open_count=4,
+        current_exposure_usd=200.0,
+        symbol="E/USDT:USDT",
+        open_symbols=open_syms,
+        regime_max_positions=4,
+        regime="bull",
+    )
+    assert allowed is False
+    assert "correlation_guard" in reason
 
 
 def test_can_open_blocks_max_exposure():
@@ -298,15 +346,12 @@ def test_setup_circuit_breaker_momentum_removed():
     assert SETUP_CIRCUIT_BREAKERS.get("momentum") is None
 
 
-def test_setup_size_mult_boosts_vwap_momentum_breakout():
-    """Only positive-expectancy setup gets a modest 1.15x boost.
-
-    Live 24h: 2W/1L, +$47.48, PF=2.62. Effective must respect the 1.25 clamp.
-    """
+def test_setup_size_mult_half_sizes_vwap_momentum_breakout():
+    """v9.26: Promoted sideways VWAP runs at half-size until edge proves out."""
     from src.risk_manager import SETUP_SIZE_MULT
 
-    assert SETUP_SIZE_MULT.get("vwap_momentum_breakout") == 1.15
+    assert SETUP_SIZE_MULT.get("vwap_momentum_breakout") == 0.65
     rm = make_rm()
     mult = rm.get_effective_setup_size_multiplier("vwap_momentum_breakout")
-    assert mult == 1.15
-    assert 1.0 < mult <= 1.25
+    assert mult == 0.65
+    assert mult < 1.0

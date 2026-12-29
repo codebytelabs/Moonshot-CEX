@@ -65,6 +65,38 @@ from src.portfolio.shadow_logger import ShadowIntentLogger
 from src.portfolio.regime_oracle import RegimeOracleV2
 from src.portfolio.regime_features import compute_features
 from src.research.warehouse import Warehouse
+from src.entry_confluence import (
+    choppy_pause_breadth_threshold,
+    effective_regime_for_breadth,
+    is_mean_rev_setup,
+    is_vwap_long_setup,
+    passes_choppy_pause_bypass,
+    passes_short_live_gates,
+    score_symbol_confluence,
+    should_block_vwap_long,
+)
+from src.tradfi_filter import is_tradfi_blocked_symbol
+from src.position_sizing import (
+    apply_deferred_size_adjustments,
+    format_size_multipliers,
+    is_live_playbook_blocked,
+    should_apply_margin_floor,
+)
+from src.live_playbook import (
+    filter_shadow_blocked_from_queue,
+    is_green_tape_rocket,
+    passes_directional_funding_gate,
+)
+
+def _rocket_confluence_macro_half_ok(
+    conf_score: float, regime: str, breadth_pct_up5: float, cfg
+) -> bool:
+    """Green tape: macro misalignment → half-size, not hard block."""
+    if not is_green_tape_rocket(regime, breadth_pct_up5, cfg):
+        return False
+    return conf_score >= float(getattr(cfg, "green_tape_confluence_half_min", 65.0))
+from src.restart_pnl import try_backfill_restart_pnl
+from src.signal_merge import merge_pipeline_setups
 
 # ── Global state ──────────────────────────────────────────────────────────────
 cfg = get_settings()
@@ -593,6 +625,7 @@ async def _startup():
         exchange=_exchange,
         redis=_redis,
         min_volume_24h_usd=cfg.watcher_min_volume_24h_usd,
+        min_volume_bull_usd=cfg.watcher_min_volume_bull_usd,
         top_n=cfg.watcher_top_n,
         shorts_enabled=cfg.shorts_enabled,
     )
@@ -636,6 +669,20 @@ async def _startup():
         stop_loss_pct=cfg.stop_loss_pct,
         momentum_recheck_interval_minutes=cfg.momentum_recheck_interval_minutes,
         symbol_cooldown_minutes=cfg.symbol_cooldown_minutes,
+        symbol_cooldown_stop_minutes=cfg.symbol_cooldown_stop_minutes,
+        symbol_cooldown_stop_choppy_minutes=cfg.symbol_cooldown_stop_choppy_minutes,
+        symbol_cooldown_trail_minutes=cfg.symbol_cooldown_trail_minutes,
+        time_exit_early_loss_pct=cfg.time_exit_early_loss_pct,
+        time_exit_early_loss_hours_choppy=cfg.time_exit_early_loss_hours_choppy,
+        time_exit_early_loss_hours_sideways=cfg.time_exit_early_loss_hours_sideways,
+        early_breakeven_mfe_pct=cfg.early_breakeven_mfe_pct,
+        early_breakeven_mfe_pct_bull=cfg.early_breakeven_mfe_pct_bull,
+        breakeven_r_multiple=cfg.breakeven_r_multiple,
+        breakeven_r_multiple_bull=cfg.breakeven_r_multiple_bull,
+        bull_trail_activate_pct=cfg.bull_trail_activate_pct,
+        bull_tier1_r_multiple=cfg.bull_tier1_r_multiple,
+        bull_tier1_exit_pct=cfg.bull_tier1_exit_pct,
+        tier1_r_multiple=cfg.tier1_r_multiple,
     )
     _risk_manager = RiskManager(
         max_positions=cfg.max_positions,
@@ -650,6 +697,15 @@ async def _startup():
         max_kelly_fraction=cfg.max_kelly_fraction,
         min_trades_for_kelly=cfg.min_trades_for_kelly,
         max_daily_trades=cfg.max_daily_trades,
+        correlation_guard_max_alts_bull=cfg.correlation_guard_max_alts_bull,
+        correlation_guard_max_alts_sideways=cfg.correlation_guard_max_alts_sideways,
+        correlation_guard_max_alts_bear=cfg.correlation_guard_max_alts_bear,
+        correlation_guard_max_alts_choppy=cfg.correlation_guard_max_alts_choppy,
+        correlation_guard_bull_hot_breadth_pct=cfg.correlation_guard_bull_hot_breadth_pct,
+        correlation_guard_max_alts_bull_hot=cfg.correlation_guard_max_alts_bull_hot,
+        correlation_guard_weak_breadth_pct=cfg.correlation_guard_weak_breadth_pct,
+        correlation_guard_max_alts_weak_breadth=cfg.correlation_guard_max_alts_weak_breadth,
+        max_entries_per_cycle=cfg.max_entries_per_cycle,
         # Pass 0.0 — will be overridden with real exchange equity during startup.
         # This prevents the risk manager from using a stale/config-defined equity value.
         initial_equity=0.0,
@@ -1079,6 +1135,221 @@ async def _swarm_loop():
     logger.info("[Swarm] Loop ended.")
 
 
+def _liquidity_rank_mult(vol_usd: float, symbol: str) -> float:
+    """v9.10: Prefer deep books + blue chips in slot ranking."""
+    if vol_usd >= 50_000_000:
+        liq = 1.10
+    elif vol_usd >= 10_000_000:
+        liq = 1.06
+    elif vol_usd >= 5_000_000:
+        liq = 1.03
+    elif vol_usd >= 2_000_000:
+        liq = 1.00
+    else:
+        liq = 0.92
+    base = (symbol or "").split("/")[0].split(":")[0].upper()
+    blue = 1.05 if _risk_manager and base in _risk_manager._top_200_blue_chips else 1.0
+    return liq * blue
+
+
+def _composite_rank_score(setup: dict) -> float:
+    entry_regime = str(setup.get("_entry_regime") or "")
+    posterior = float(
+        setup.get("decision", {}).get("posterior", setup.get("confidence", 0.5))
+    )
+    ta = float(setup.get("ta_score", setup.get("score", 50.0)))
+    vol_usd = float(setup.get("vol_usd", 0.0))
+    symbol = str(setup.get("symbol") or "")
+    score = posterior * ta * _liquidity_rank_mult(vol_usd, symbol)
+    setup_type = str(setup.get("setup_type") or "")
+    if setup_type in ("pullback", "ema_ribbon_pullback"):
+        mult = float(cfg.pullback_rank_mult)
+        if entry_regime == "bull":
+            mult = max(mult, float(cfg.bull_pullback_rank_mult))
+        score *= mult
+    pct_up5 = float(setup.get("_pct_up5") or 0.0)
+    base = (symbol or "").split("/")[0].split(":")[0].upper()
+    if (
+        entry_regime == "bull"
+        and pct_up5 >= float(cfg.bull_capture_bluechip_breadth_pct)
+        and (
+            base in _bull_capture_majors(cfg)
+            or (_risk_manager and base in _risk_manager._top_200_blue_chips)
+        )
+    ):
+        score *= float(cfg.bull_capture_bluechip_rank_mult)
+    strategy = str(setup.get("strategy") or "")
+    if entry_regime == "sideways" and (
+        strategy == "bb_mean_rev" or setup_type == "mean_reversion"
+    ):
+        score *= float(cfg.sideways_bb_mean_rev_rank_mult)
+    # v9.21: Demote VWAP chase — historically negative expectancy vs pullback/trail path
+    if setup_type in ("vwap_momentum_breakout", "momentum") or strategy in (
+        "vwap_momentum",
+        "breakout",
+    ):
+        score *= float(cfg.vwap_chase_rank_demote_mult)
+    return score
+
+
+def _get_setup_posterior(setup: dict) -> float:
+    return float(
+        setup.get("decision", {}).get("posterior", setup.get("confidence", 0.0)) or 0.0
+    )
+
+
+def _posterior_in_veto_band(setup: dict) -> bool:
+    """Toxic confidence band: live data shows 0.70–0.89 posterior lost −$53.71."""
+    if not cfg.posterior_veto_enabled:
+        return False
+    p = _get_setup_posterior(setup)
+    return float(cfg.posterior_veto_low) <= p <= float(cfg.posterior_veto_high)
+
+
+def _bull_capture_majors(cfg) -> frozenset[str]:
+    raw = str(getattr(cfg, "bull_capture_majors", "") or "")
+    return frozenset(s.strip().upper() for s in raw.split(",") if s.strip())
+
+
+def _is_bull_capture_tape(regime: str, breadth_pct_up5: float, cfg) -> bool:
+    if not cfg.bull_capture_mode:
+        return False
+    if regime != "bull":
+        return False
+    return breadth_pct_up5 >= float(cfg.bull_capture_min_breadth_pct)
+
+
+def _bull_capture_waives_posterior_half(
+    regime: str,
+    breadth_pct_up5: float,
+    setup: dict,
+    cfg,
+) -> bool:
+    if not _is_bull_capture_tape(regime, breadth_pct_up5, cfg):
+        return False
+    if cfg.bull_capture_waive_toxic_half_size:
+        return True
+    return _get_setup_posterior(setup) >= float(cfg.bull_capture_posterior_full_min)
+
+
+def _posterior_veto_allows_half_on_reversal(
+    setup: dict,
+    regime: str,
+    breadth: Optional[dict],
+    cfg,
+) -> bool:
+    """v9.15.1: High confluence reversal — halve size instead of hard block."""
+    if not cfg.posterior_veto_reversal_half_size:
+        return False
+    from src.entry_confluence import _breadth_lagging_release_regime
+
+    if not _breadth_lagging_release_regime(regime, breadth, cfg):
+        return False
+    conf = float(
+        (setup.get("confluence") or {}).get("score")
+        or setup.get("entry_confidence")
+        or 0.0
+    )
+    return conf >= float(cfg.posterior_veto_half_min_confluence)
+
+
+_CHOPPY_BLOCKED_LONG_SETUPS = frozenset(
+    {
+        "vwap_momentum_breakout",
+        "momentum",
+        "breakout",
+        "breakout_orb",
+        "consolidation_breakout",
+    }
+)
+
+
+def _choppy_blocks_long_setup(setup: dict, regime: str, effective_regime: str, direction: str) -> bool:
+    if direction != "long":
+        return False
+    return should_block_vwap_long(setup, regime, effective_regime, cfg)
+
+
+def _regime_min_ta_score(regime: str) -> float:
+    """Config-driven minimum ta_score for sideways/choppy entries."""
+    if regime == "choppy":
+        return float(cfg.regime_min_ta_choppy)
+    if regime == "sideways":
+        return float(cfg.regime_min_ta_sideways)
+    return 0.0
+
+
+def _min_entry_volume_usd(regime: str) -> float:
+    """Global liquidity floor for entries (bull uses higher bar)."""
+    floor = float(cfg.watcher_min_volume_24h_usd)
+    if regime == "bull":
+        floor = max(floor, float(cfg.watcher_min_volume_bull_usd))
+    return floor
+
+
+async def _attempt_rank_rotation(
+    setup: dict,
+    new_rank: float,
+    current_regime: str,
+    cycle: int,
+    trace: dict,
+) -> bool:
+    """Close weakest eligible open alt to make room for a top-ranked bull signal."""
+    if current_regime != "bull" or new_rank < cfg.rank_rotation_min_score:
+        return False
+    if not _position_manager or not _execution:
+        return False
+
+    bot_positions = [
+        p
+        for p in _position_manager.get_all_positions()
+        if p.setup_type not in ("synced_holding", "exchange_holding")
+        and "BTC" not in p.symbol.split("/")[0].split(":")[0]
+    ]
+    if not bot_positions:
+        return False
+
+    candidates: list[tuple] = []
+    for pos in bot_positions:
+        try:
+            price = await _execution.get_current_price(pos.symbol)
+            if price <= 0:
+                continue
+            pnl = pos.current_pnl_pct(price)
+            vol_usd = float(getattr(pos, "vol_usd", 0) or 0)
+            if vol_usd <= 0:
+                vol_usd = cfg.watcher_min_volume_24h_usd
+            weak = pnl < 0.3 or vol_usd < cfg.rank_rotation_weak_vol_usd
+            if weak:
+                candidates.append((pos, pnl, vol_usd))
+        except Exception as exc:
+            logger.debug(f"[Cycle {cycle}] rank_rotation skip {pos.symbol}: {exc}")
+
+    if not candidates:
+        return False
+
+    weakest_pos, weakest_pnl, weakest_vol = min(candidates, key=lambda x: (x[1], x[2]))
+    try:
+        exit_price = await _execution.get_current_price(weakest_pos.symbol)
+        if exit_price <= 0:
+            return False
+        logger.info(
+            f"[Cycle {cycle}] RANK ROTATION: exit {weakest_pos.symbol} "
+            f"(pnl={weakest_pnl:+.2f}% vol≈${weakest_vol/1e6:.1f}M) → "
+            f"room for {setup.get('symbol')} rank={new_rank:.1f}"
+        )
+        await _position_manager._execute_exit(
+            weakest_pos, exit_price, "rank_rotation_out", weakest_pos.amount
+        )
+        trace["steps"].append(
+            f"rank_rotation:{weakest_pos.symbol}->{setup.get('symbol')}"
+        )
+        return True
+    except Exception as exc:
+        logger.warning(f"[Cycle {cycle}] rank_rotation failed: {exc}")
+        return False
+
+
 async def _run_cycle():
     global _min_score_live, _bayesian_threshold_live, _consecutive_zero_setups
     global _last_swarm_advice
@@ -1206,7 +1477,9 @@ async def _run_cycle():
         await asyncio.sleep(1)
         _analyzer.min_score = _min_score_live
         try:
-            setups = await _analyzer.analyze(cands, regime=current_regime)
+            setups = await _analyzer.analyze(
+                cands, regime=current_regime, breadth=_watcher.last_breadth
+            )
         except Exception as exc:
             logger.error(f"[Cycle {cycle}] Analyzer error: {exc}")
             _sv_cycle_errors += 1
@@ -1259,6 +1532,7 @@ async def _run_cycle():
                 candidates=cands,
                 regime=current_regime,
                 max_signals=5,
+                breadth=getattr(_watcher, "last_breadth", None),
             )
             return [sig.to_setup_dict() for sig in signals]
         except Exception as exc:
@@ -1301,62 +1575,71 @@ async def _run_cycle():
     else:
         _consecutive_zero_setups += 1
 
-    # ── v7.0 Merge: RegimeEngine signals > old strategies > legacy ────────
-    # Priority: regime_engine (proven strategies) > old strategy_mgr > legacy analyzer.
-    # Regime engine gets unlimited slots. Old strategies get 2 slots. Legacy gets 2 max.
-    seen_symbols = set()
-    approved = []
-    # v8.0: Data-driven merge — accept regime engine + filtered old pipeline.
-    # Regime engine already weights only vwap_momentum (bear=0 pause).
-    # Old pipeline allows consolidation_breakout, breakout_orb, vwap_momentum.
-    _regime_added = 0
-    for setup in regime_setups:
-        sym = setup.get("symbol", "")
-        if sym not in seen_symbols:
-            seen_symbols.add(sym)
-            approved.append(setup)
-            _regime_added += 1
-
-    # v8.0: Bear regime = LONG pause. No new long entries. Let existing positions resolve.
-    # v8.8: Bear shorts now pass through to be shadow-logged at the SHORTS_ENABLED
-    # gate downstream. Real shorts are still blocked by SHORTS_ENABLED=false; this
-    # just lets the signal reach the logger for 14-day hypothetical-PnL analysis.
-    if current_regime == "bear":
-        _dropped_longs = len(approved)
-        approved = []
-        _regime_added = 0
+    # ── v7.0 / v9.24 Merge: RegimeEngine > old strategies > legacy ────────
+    _live_gate_active = bool(
+        cfg.live_playbook_merge_guard_enabled and cfg.live_bad_family_shadow_only
+    )
+    _breadth_for_merge = getattr(_watcher, "last_breadth", None) or {}
+    _pct_up5_merge = float(_breadth_for_merge.get("pct_up5") or 0.0) * 100.0
+    _merge_result = merge_pipeline_setups(
+        regime_setups,
+        strategy_setups,
+        legacy_approved,
+        current_regime=current_regime,
+        live_gate_active=_live_gate_active,
+        cfg=cfg,
+        breadth_pct_up5=_pct_up5_merge,
+    )
+    approved = _merge_result["approved"]
+    _merge_trace = _merge_result["trace"]
+    _regime_added = _merge_trace["regime_added"]
+    _old_added = _merge_trace["old_added"]
+    _legacy_slots = _merge_trace["legacy_slots"]
+    _merge_deferred = _merge_trace.get("merge_deferred_for_allowed_alt") or []
+    _shadow_dropped = _merge_trace.get("shadow_dropped_from_queue") or []
+    _rocket_mode = bool(_merge_trace.get("rocket_mode"))
+    for _deferred in _merge_deferred:
+        trace["steps"].append(
+            f"merge_deferred_for_allowed_alt:{_deferred.get('symbol')}:"
+            f"{_deferred.get('setup_type')}:{_deferred.get('source')}"
+        )
+    for _dropped in _shadow_dropped:
+        trace["steps"].append(
+            f"shadow_dropped_from_queue:{_dropped.get('symbol')}:"
+            f"{_dropped.get('setup_type')}:{_dropped.get('source')}"
+        )
+    if _merge_deferred:
         logger.info(
-            f"[Cycle {cycle}] BEAR REGIME HARD GATE: dropped {_dropped_longs} signals. "
-            f"Bear regime entries (long and short) are strictly forbidden until short strategies are proven."
+            f"[Cycle {cycle}] v9.24 merge guard deferred {len(_merge_deferred)} "
+            f"blocked signal(s) for allowed pullback alt(s): "
+            f"{[d.get('symbol') for d in _merge_deferred]}"
+        )
+    if _shadow_dropped:
+        logger.info(
+            f"[Cycle {cycle}] v9.25 dropped {len(_shadow_dropped)} shadow-blocked "
+            f"signal(s) from queue (no sizing waste): "
+            f"{[d.get('symbol') for d in _shadow_dropped]}"
+        )
+    if _rocket_mode:
+        logger.info(
+            f"[Cycle {cycle}] v9.25 GREEN-TAPE ROCKET: breadth={_pct_up5_merge:.1f}% "
+            f"legacy-first merge legacy_slots={_legacy_slots}"
         )
 
-    # Old pipeline slots — in bear, only keep short signals (for shadow logging)
-    _old_added = 0
-    for setup in strategy_setups:
-        sym = setup.get("symbol", "")
-        if sym in seen_symbols:
-            continue
-        if current_regime == "bear" and setup.get("direction") != "short":
-            continue  # bear longs still paused (v8.0)
-        seen_symbols.add(sym)
-        approved.append(setup)
-        _old_added += 1
+    approved, _queue_dropped = filter_shadow_blocked_from_queue(
+        approved, cfg, regime=current_regime
+    )
+    for _dropped in _queue_dropped:
+        trace["steps"].append(
+            f"shadow_dropped_post_merge:{_dropped.get('symbol')}:"
+            f"{_dropped.get('setup_type')}"
+        )
 
-    # Legacy fallback (2 max slots, longs only) — bear stays at 0 for longs
-    _legacy_slots = 0
-    _legacy_max = 0 if current_regime == "bear" else 2
-    for setup in legacy_approved:
-        sym = setup.get("symbol", "")
-        if sym not in seen_symbols and _legacy_slots < _legacy_max:
-            seen_symbols.add(sym)
-            approved.append(setup)
-            _legacy_slots += 1
-
-    if regime_setups or strategy_setups:
+    if regime_setups or strategy_setups or legacy_approved:
         logger.info(
             f"[Cycle {cycle}] v8.0 merge: {_regime_added} regime / "
             f"{_old_added} old-pipeline / {_legacy_slots} legacy "
-            f"regime={current_regime}"
+            f"regime={current_regime} rocket={_rocket_mode}"
         )
 
     # ── v7.5 Symbol Whitelist (profitability-data-driven) ─────────────────
@@ -1388,17 +1671,16 @@ async def _run_cycle():
             )
 
     # ── Unified quality ranking — best opportunities fill limited slots first ──
-    # Composite rank = posterior (Bayesian confidence) × ta_score (TA quality).
-    # Without this sort, slots were filled first-come-first-served: if 12 signals
-    # passed threshold but only 3 slots free, slots went to the first 3 iterated
-    # rather than the top 3 by quality.
+    # v9.10: posterior × ta × liquidity_mult (deep books beat microcap at same confidence).
     def _rank_score(setup: dict) -> float:
-        posterior = float(
-            setup.get("decision", {}).get("posterior", setup.get("confidence", 0.5))
-        )
-        ta = float(setup.get("ta_score", setup.get("score", 50.0)))
-        return posterior * ta  # higher = better opportunity
+        return _composite_rank_score(setup)
 
+    _regime_for_rank = STATE.get("regime", "sideways")
+    _breadth_for_rank = getattr(_watcher, "last_breadth", None) or {}
+    _pct_up5_for_rank = float(_breadth_for_rank.get("pct_up5") or 0.0) * 100.0
+    for setup in approved:
+        setup["_entry_regime"] = _regime_for_rank
+        setup["_pct_up5"] = _pct_up5_for_rank
     approved.sort(key=_rank_score, reverse=True)
 
     if approved and cfg.swarm_enabled and _swarm_engine and _preset_loader:
@@ -1541,19 +1823,16 @@ async def _run_cycle():
         fr = _funding_rates.get(sym, 0.0)
         setup["funding_rate"] = fr
 
-        # Funding gate: skip when funding APR exceeds threshold (Rec #2 — v9.1)
-        # High APR = market maximally crowded + stop-hunt risk (both longs AND shorts).
-        # Threshold: 40% APR = 0.000365 per 8h (was 0.0015 = 164% APR — far too loose).
+        # v9.25: Directional funding gate — longs blocked only when PAYING funding.
+        # Negative funding = longs receive payment (green-tape rocket friendly).
         _dir = setup.get("direction", "long")
-        abs_fr = abs(fr)
         _funding_max_apr = float(getattr(cfg, "funding_max_apr", 0.40))
-        _funding_8h_threshold = _funding_max_apr / (3 * 365)  # APR → per-8h rate
-        if abs_fr > _funding_8h_threshold:
-            _apr_pct = abs_fr * 3 * 365 * 100
+        if not passes_directional_funding_gate(_dir, fr, _funding_max_apr):
+            _apr_pct = abs(fr) * 3 * 365 * 100
             trace["steps"].append(f"skip_funding_apr:{sym}:{_dir}:apr={_apr_pct:.0f}%")
             logger.info(
-                f"[Swarm] {sym} SKIPPED: funding APR={_apr_pct:.0f}% > {_funding_max_apr*100:.0f}% threshold "
-                f"(crowded market = stop-hunt risk for {_dir})"
+                f"[Swarm] {sym} SKIPPED: funding APR={_apr_pct:.0f}% adverse for {_dir} "
+                f"(max {_funding_max_apr*100:.0f}%)"
             )
             continue
         _funding_filtered.append(setup)
@@ -1628,9 +1907,15 @@ async def _run_cycle():
 
     # ── Pull regime capital params from BigBrother (set in Step 8 of previous cycle) ──
     _regime_capital = STATE.get("regime_capital", {})
-    _regime_setup_allowlist = set(
-        STATE.get("regime_setup_allowlist", [])
-    )  # empty = all allowed
+    _raw_allowlist = STATE.get("regime_setup_allowlist")
+    if _raw_allowlist is None:
+        _regime_setup_allowlist: set[str] = set()
+        _allowlist_empty_blocks = False
+    else:
+        _regime_setup_allowlist = set(_raw_allowlist)
+        _allowlist_empty_blocks = bool(
+            cfg.allowlist_empty_blocks and len(_regime_setup_allowlist) == 0
+        )
     _regime_size_mult = float(_regime_capital.get("size_mult", 1.0))
     _regime_max_positions = _regime_capital.get("max_positions")
     _regime_max_exposure = _regime_capital.get("max_exposure_pct")
@@ -1639,20 +1924,36 @@ async def _run_cycle():
     )
     _choppy_min_ta = float(STATE.get("choppy_min_ta_score", 0.0))
     _current_regime = STATE.get("regime", "sideways")
+    _breadth = getattr(_watcher, "last_breadth", None) or {}
+    _pct_up5 = float(_breadth.get("pct_up5") or 0.0) * 100.0
+    _rocket_tape_entry = is_green_tape_rocket(_current_regime, _pct_up5, cfg)
+    if _rocket_tape_entry:
+        _MIN_POSITION_USD = min(
+            _MIN_POSITION_USD, float(cfg.green_tape_rocket_min_notional)
+        )
+    _effective_regime = effective_regime_for_breadth(_current_regime, _pct_up5, cfg)
+    if _effective_regime != _current_regime:
+        trace["steps"].append(
+            f"breadth_weak_regime:{_current_regime}->{_effective_regime}:{_pct_up5:.1f}%"
+        )
+        logger.info(
+            f"[Cycle {cycle}] Weak breadth pct_up5={_pct_up5:.1f}% "
+            f"→ effective regime {_effective_regime} (was {_current_regime})"
+        )
 
     # ── v9.4.1: Volatile+Choppy High-Conviction Gate ──────────────────────
     # v9.4 blocked ALL entries during volatile+choppy. But crypto is choppy
     # 52% of the time → bot sits idle for hours missing real setups.
-    # v9.4.1: Allow ONLY high-conviction blue-chip entries at half size.
-    # Gate: posterior ≥ 0.72, ta_score ≥ 65, blue-chip OR ta≥72, 50% size.
+    # v9.4.1: Allow ONLY safe-posterior high-conviction entries at half size.
+    # v9.12: posterior 0.70–0.89 is toxic (−$53 live); require <0.70 OR ≥0.90.
     _bb_mode = STATE.get("bigbrother_mode", "normal")
     _volatile_choppy_gate = False
-    if not _skip_entries and _bb_mode == "volatile" and _current_regime == "choppy":
+    if not _skip_entries and _bb_mode == "volatile" and _effective_regime == "choppy":
         _volatile_choppy_gate = True
         trace["steps"].append("volatile_choppy_gate:active")
         logger.info(
-            f"[Cycle {cycle}] volatile+choppy — high-conviction gate ACTIVE "
-            f"(posterior≥0.72, ta≥65, blue-chip or ta≥72, 50% size)"
+            f"[Cycle {cycle}] volatile+choppy — safe-posterior gate ACTIVE "
+            f"(post<0.70 or post≥0.90, ta≥65, blue-chip or ta≥72, 50% size)"
         )
 
     # ── BTC Trend Master Switch (v5.0 Wave Rider) ──────────────────────────
@@ -1730,12 +2031,14 @@ async def _run_cycle():
                                 f"[Cycle {cycle}] BTC CRASH SWEEP closing {_crash_pos.symbol} "
                                 f"pnl={_crash_pnl:+.1f}% (btc_score={_btc_score:.2f})"
                             )
-                            await _position_manager._execute_exit(
+                            exit_result = await _position_manager._execute_exit(
                                 _crash_pos,
                                 _crash_price,
                                 "btc_crash_sweep",
                                 _crash_pos.amount,
                             )
+                            if exit_result:
+                                await _handle_position_exit(exit_result)
                     except Exception as _cse:
                         logger.warning(
                             f"[Cycle {cycle}] BTC crash sweep failed for {_crash_pos.symbol}: {_cse}"
@@ -1751,9 +2054,39 @@ async def _run_cycle():
             f"[Cycle {cycle}] Drawdown {_dd_current:.1%} → min_ta={_dynamic_min_ta:.0f} min_post={_dynamic_min_posterior:.2f}"
         )
 
+    # v9.11 / v9.13 / v9.15: Pause new longs on weak breadth (regime-aware in bull).
+    _pause_breadth_pct = choppy_pause_breadth_threshold(_current_regime, _breadth, cfg)
+    _choppy_entry_paused = False
+    if cfg.choppy_pause_entries and not _skip_entries:
+        if _pct_up5 > 0 and _pct_up5 < _pause_breadth_pct:
+            _choppy_entry_paused = True
+            trace["steps"].append(
+                f"choppy_pause:breadth={_pct_up5:.1f}%<{_pause_breadth_pct:.0f}%"
+            )
+            logger.warning(
+                f"[Cycle {cycle}] CHOPPY PAUSE: breadth pct_up5={_pct_up5:.1f}% "
+                f"< {_pause_breadth_pct:.0f}% — blocking chase longs "
+                f"(pullback/mean-rev bypass at half-size if enabled) "
+                f"(regime={_current_regime} effective={_effective_regime})"
+            )
+        elif _pause_breadth_pct < float(cfg.choppy_pause_breadth_pct):
+            logger.info(
+                f"[Cycle {cycle}] Breadth release: pause threshold {_pause_breadth_pct:.0f}% "
+                f"(regime={_current_regime} median_24h={float(_breadth.get('median_24h') or 0):.2f}%)"
+            )
+
     for _slot_rank, setup in enumerate(approved if not _skip_entries else [], 1):
         symbol = setup["symbol"]
+        _direction = setup.get("direction", "long")
         _setup_rank_score = _rank_score(setup)
+
+        if is_tradfi_blocked_symbol(symbol, cfg):
+            trace["steps"].append(f"skip_tradfi:{symbol}")
+            logger.info(
+                f"[Swarm] {symbol} skipped: TradFi/stock perp blocklist "
+                f"(requires Binance agreement)"
+            )
+            continue
 
         # v7.3: Per-cycle entry cap — max 2 entries per cycle prevents scatter-shot
         _can_enter_cycle, _cycle_reason = _risk_manager.can_enter_this_cycle()
@@ -1785,29 +2118,282 @@ async def _run_cycle():
             )
             continue
 
-        # ── v9.4.1: Volatile+Choppy gate — only high-conviction blue chips pass ──
+        # ── v9.12: Volatile+Choppy — safe posterior only (not 0.70–0.89 toxic band) ──
         if _volatile_choppy_gate:
             _base_sym = symbol.split("/")[0] if symbol else ""
             _is_blue = _base_sym in _risk_manager._top_200_blue_chips
-            if _setup_posterior < 0.72 or _setup_ta < 65 or not (_is_blue or _setup_ta >= 72):
+            _post_hi_safe = float(cfg.posterior_veto_high) + 0.01
+            _safe_post = _setup_posterior < float(cfg.posterior_veto_low) or _setup_posterior >= _post_hi_safe
+            if not _safe_post or _setup_ta < 65 or not (_is_blue or _setup_ta >= 72):
                 trace["steps"].append(
                     f"skip_vc_gate:{symbol}:post={_setup_posterior:.2f},ta={_setup_ta:.0f},blue={_is_blue}"
                 )
                 logger.info(
                     f"[Swarm] {symbol} skipped by volatile+choppy gate: "
-                    f"posterior={_setup_posterior:.2f} ta={_setup_ta:.0f} "
-                    f"blue_chip={_is_blue} ta_pass={_setup_ta >= 72}"
+                    f"posterior={_setup_posterior:.2f} safe={_safe_post} ta={_setup_ta:.0f} "
+                    f"blue_chip={_is_blue}"
                 )
                 continue
             logger.info(
                 f"[Swarm] {symbol} PASSED volatile+choppy gate: "
                 f"posterior={_setup_posterior:.2f} ta={_setup_ta:.0f} (half-size)"
             )
+            setup["volatile_choppy_pass"] = True
+
+        # v9.13: Multi-TF confluence — fuse 1m→4H before sizing.
+        if setup.get("direction", "long") == "long" and cfg.confluence_enabled and _exchange:
+            try:
+                from src.shadow_logger import log_confluence_decision
+
+                _conf = await score_symbol_confluence(
+                    _exchange,
+                    symbol,
+                    direction="long",
+                    breadth=_breadth,
+                    regime=_current_regime,
+                )
+                setup["confluence"] = _conf.to_dict()
+                setup["entry_confidence"] = _conf.score
+                _conf_ctx = {
+                    "regime": _current_regime,
+                    "effective_regime": _effective_regime,
+                    "pct_up5": _pct_up5,
+                }
+                _macro_block = _conf.macro_veto and cfg.confluence_macro_veto
+                _score_block = cfg.confluence_enforce and _conf.action in (
+                    "block",
+                    "skip",
+                )
+                log_confluence_decision(
+                    symbol,
+                    setup,
+                    _conf.to_dict(),
+                    market_ctx=_conf_ctx,
+                    enforced=bool(_macro_block or _score_block),
+                )
+                if _macro_block:
+                    if _rocket_confluence_macro_half_ok(
+                        _conf.score, _current_regime, _pct_up5, cfg
+                    ):
+                        setup["confluence_half_size"] = True
+                        setup["rocket_macro_half"] = True
+                        trace["steps"].append(
+                            f"rocket_confluence_macro_half:{symbol}:{_conf.score:.0f}"
+                        )
+                        logger.info(
+                            f"[Swarm] {symbol} v9.27 rocket macro half-size: "
+                            f"confluence={_conf.score:.0f} "
+                            f"reasons={_conf.reasons[:2]} breadth={_pct_up5:.1f}%"
+                        )
+                    else:
+                        trace["steps"].append(
+                            f"skip_confluence_macro:{symbol}:{_conf.score:.0f}"
+                        )
+                        logger.info(
+                            f"[Swarm] {symbol} skipped: 4H macro veto "
+                            f"(confluence={_conf.score:.0f} reasons={_conf.reasons[:3]})"
+                        )
+                        continue
+                if _score_block:
+                    trace["steps"].append(
+                        f"skip_confluence:{symbol}:{_conf.score:.0f}:{_conf.action}"
+                    )
+                    logger.info(
+                        f"[Swarm] {symbol} skipped: confluence {_conf.score:.0f} "
+                        f"action={_conf.action} tf={_conf.tf_scores}"
+                    )
+                    continue
+                if cfg.confluence_enforce and _conf.action == "half":
+                    setup["confluence_half_size"] = True
+                    logger.info(
+                        f"[Swarm] {symbol} confluence half-size: "
+                        f"score={_conf.score:.0f} tf={_conf.tf_scores}"
+                    )
+            except Exception as _cf_err:
+                logger.warning(f"[Confluence] {symbol} gate error: {_cf_err}")
+
+        # v9.21: RS continuation needs proven multi-TF alignment (avoid FARTCOIN-class stops)
+        if (
+            _direction == "long"
+            and str(setup.get("setup_type") or "") == "rs_continuation"
+        ):
+            _rs_conf = float(setup.get("entry_confidence") or 0.0)
+            _rs_min = float(cfg.rs_continuation_min_confluence)
+            if _rs_conf < _rs_min:
+                trace["steps"].append(
+                    f"skip_rs_continuation_conf:{symbol}:{_rs_conf:.0f}"
+                )
+                logger.info(
+                    f"[Swarm] {symbol} skipped: rs_continuation needs confluence "
+                    f">={_rs_min:.0f} (got {_rs_conf:.0f})"
+                )
+                continue
+
+        # v9.14 Phase B: Short confluence + promotion gates (shadow or live).
+        if _direction == "short" and cfg.shorts_enabled and _exchange:
+            try:
+                from src.shadow_logger import log_confluence_decision
+
+                _sconf = await score_symbol_confluence(
+                    _exchange,
+                    symbol,
+                    direction="short",
+                    breadth=_breadth,
+                    regime=_current_regime,
+                )
+                setup["confluence"] = _sconf.to_dict()
+                setup["entry_confidence"] = _sconf.score
+                _sconf_ctx = {
+                    "regime": _current_regime,
+                    "effective_regime": _effective_regime,
+                    "pct_up5": _pct_up5,
+                }
+                log_confluence_decision(
+                    symbol,
+                    setup,
+                    _sconf.to_dict(),
+                    market_ctx=_sconf_ctx,
+                    enforced=False,
+                )
+                _gate_ok, _gate_reason = passes_short_live_gates(
+                    setup,
+                    _sconf,
+                    _current_regime,
+                    _btc_score,
+                    cfg,
+                    breadth=_breadth,
+                )
+                setup["_short_gate_ok"] = _gate_ok
+                setup["_short_gate_reason"] = _gate_reason
+                if _gate_ok and cfg.shorts_live_enabled:
+                    setup["short_live_half_size"] = True
+            except Exception as _scf_err:
+                logger.warning(f"[Confluence] {symbol} short gate error: {_scf_err}")
+                setup["_short_gate_ok"] = False
+                setup["_short_gate_reason"] = f"error:{_scf_err}"
+
+        # v9.14 Phase A / v9.16.1: Sideways VWAP needs high confluence + low ADX.
+        # v9.16.1: Half-size allowed at lower confluence when tape is improving.
+        # v9.17: Bull regime skips this gate entirely (only applies when regime==sideways).
+        if (
+            _direction == "long"
+            and _current_regime == "sideways"
+            and _pct_up5 >= _pause_breadth_pct
+            and is_vwap_long_setup(setup)
+        ):
+            _conf_score = float(setup.get("entry_confidence") or 0.0)
+            _adx_1h = float((setup.get("confluence") or {}).get("adx_1h") or 99.0)
+            _sw_full_min = float(cfg.sideways_vwap_min_confluence)
+            _sw_half_min = float(cfg.sideways_vwap_half_min_confluence)
+            _tape_improving = float((_breadth or {}).get("median_24h") or 0) > 0
+
+            if _conf_score < _sw_full_min:
+                # v9.16.1: Half-size path — allow 75-79 at half size when tape improving
+                if (
+                    cfg.sideways_vwap_half_size_on_improving_tape
+                    and _tape_improving
+                    and _conf_score >= _sw_half_min
+                ):
+                    setup["sideways_vwap_half_size"] = True
+                    logger.info(
+                        f"[Swarm] {symbol} sideways VWAP half-size: confluence "
+                        f"{_conf_score:.0f} >= {_sw_half_min:.0f} (tape improving, "
+                        f"full needs >={_sw_full_min:.0f})"
+                    )
+                else:
+                    trace["steps"].append(
+                        f"skip_sideways_vwap_conf:{symbol}:{_conf_score:.0f}"
+                    )
+                    logger.info(
+                        f"[Swarm] {symbol} skipped: sideways VWAP needs confluence "
+                        f">={_sw_full_min:.0f} (got {_conf_score:.0f})"
+                    )
+                    continue
+            if _adx_1h > float(cfg.sideways_vwap_max_adx):
+                trace["steps"].append(f"skip_sideways_vwap_adx:{symbol}:{_adx_1h:.0f}")
+                logger.info(
+                    f"[Swarm] {symbol} skipped: sideways VWAP needs ADX "
+                    f"<={cfg.sideways_vwap_max_adx:.0f} (got {_adx_1h:.0f}, trending)"
+                )
+                continue
+
+        # v9.23: Flag-setting gates BEFORE deferred sizing (late half-size bug fix).
+        # v9.28: On green-tape rocket, skip stacking choppy/posterior half flags.
+        if _choppy_entry_paused and _direction == "long":
+            if passes_choppy_pause_bypass(setup, cfg):
+                if cfg.choppy_pause_bypass_half_size and not _rocket_tape_entry:
+                    setup["choppy_pause_bypass_half_size"] = True
+                logger.info(
+                    f"[Swarm] {symbol} choppy pause bypass "
+                    f"({setup.get('setup_type') or setup.get('strategy')}) "
+                    f"breadth={_pct_up5:.1f}%"
+                    f"{' half-size' if setup.get('choppy_pause_bypass_half_size') else ' full-size(rocket)' if _rocket_tape_entry else ''}"
+                )
+            else:
+                trace["steps"].append(f"skip_choppy_pause:{symbol}")
+                logger.info(
+                    f"[Swarm] {symbol} skipped: choppy breadth pause (weak tape)"
+                )
+                continue
+
+        if _choppy_blocks_long_setup(
+            setup, _current_regime, _effective_regime, _direction
+        ):
+            trace["steps"].append(f"skip_choppy_vwap:{symbol}")
+            logger.info(
+                f"[Swarm] {symbol} skipped: choppy vwap/momentum long block "
+                f"(setup={setup.get('setup_type')})"
+            )
+            continue
+
+        if _direction == "long" and _posterior_in_veto_band(setup):
+            if _bull_capture_waives_posterior_half(
+                _current_regime, _pct_up5, setup, cfg
+            ):
+                logger.info(
+                    f"[Swarm] {symbol} bull-capture: posterior veto waived "
+                    f"(post={_setup_posterior:.2f}, breadth={_pct_up5:.1f}%)"
+                )
+            else:
+                _in_choppy = _current_regime == "choppy" or _effective_regime == "choppy"
+                _reversal_half = _posterior_veto_allows_half_on_reversal(
+                    setup, _current_regime, _breadth, cfg
+                )
+                _bull_half = (
+                    cfg.posterior_veto_bull_half_size
+                    and not _in_choppy
+                    and _current_regime in ("bull", "sideways")
+                )
+                if (
+                    str(cfg.posterior_veto_mode).lower() == "block"
+                    and not _reversal_half
+                    and not _bull_half
+                ):
+                    trace["steps"].append(
+                        f"skip_posterior_veto:{symbol}:{_setup_posterior:.2f}"
+                    )
+                    logger.info(
+                        f"[Swarm] {symbol} skipped: posterior veto band "
+                        f"{_setup_posterior:.2f} ∈ [{cfg.posterior_veto_low},{cfg.posterior_veto_high}]"
+                    )
+                    continue
+                setup["posterior_veto_half_size"] = True
+                if _rocket_tape_entry and cfg.green_tape_waive_half_stacks:
+                    # Flag kept for telemetry; sizing waive happens in apply_deferred.
+                    logger.info(
+                        f"[Swarm] {symbol} posterior veto flagged "
+                        f"(post={_setup_posterior:.2f}) — green-tape will waive half"
+                    )
+                else:
+                    logger.info(
+                        f"[Swarm] {symbol} posterior veto half-size "
+                        f"(post={_setup_posterior:.2f} conf="
+                        f"{float((setup.get('confluence') or {}).get('score') or setup.get('entry_confidence') or 0):.0f})"
+                    )
 
         # ── Pre-compute desired size (needed for both scale and new-entry paths) ──
         sl_pct = STATE.get("regime_params", {}).get("stop_loss_pct", cfg.stop_loss_pct)
         decision = setup.get("decision", {})
-        _direction = setup.get("direction", "long")
         _is_futures_mode = STATE.get("trading_mode", "spot") == "futures"
 
         # Compute dynamic leverage for futures mode
@@ -1834,6 +2420,8 @@ async def _run_cycle():
             _trade_leverage = _leverage_engine.adjust_for_account_tier(
                 _trade_leverage, equity
             )
+            if _direction == "short" and cfg.shorts_live_enabled:
+                _trade_leverage = min(_trade_leverage, int(cfg.short_max_leverage))
             # Inject leverage into setup so position_manager picks it up
             setup["leverage"] = _trade_leverage
 
@@ -1869,39 +2457,25 @@ async def _run_cycle():
                 current_regime=_current_regime,
                 setup_type=setup.get("setup_type"),
             )
-        # v7.4: Apply BTC graduated sizing to position size
-        _is_strat = bool(setup.get("strategy", ""))
-        if (
-            _btc_size_scale < 1.0
-            and _btc_size_scale > 0
-            and _direction == "long"
-            and not _is_strat
-        ):
-            _effective_btc_scale = _btc_size_scale
-            # Quality override: strong signals get boosted BTC scale
-            _q_ta = float(setup.get("ta_score", 0.0))
-            _q_post = float(decision.get("posterior", 0.0))
-            if _q_ta >= 65 and _q_post >= 0.58:
-                _effective_btc_scale = min(1.0, _btc_size_scale * 1.4)
-            size_usd *= _effective_btc_scale
-            logger.info(
-                f"[Sizing] {symbol} BTC scale applied: {_effective_btc_scale:.0%} "
-                f"(btc={_btc_score:.2f} ta={_q_ta:.0f} post={_q_post:.2f})"
-            )
 
-        _swarm_size_mult = float(setup.get("swarm_size_mult", 1.0) or 1.0)
-        if 0 < _swarm_size_mult < 1.0:
-            size_usd *= _swarm_size_mult
-            logger.info(
-                f"[Sizing] {symbol} swarm reduced sizing: {_swarm_size_mult:.0%}"
-            )
-
-        # v9.4.1: Half size during volatile+choppy gate
-        if _volatile_choppy_gate:
-            size_usd *= 0.5
-            logger.info(
-                f"[Sizing] {symbol} volatile+choppy gate: halved to ${size_usd:.2f}"
-            )
+        _is_strategy_signal = bool(setup.get("strategy", ""))
+        _base_size_usd = size_usd
+        size_usd, _size_mults = apply_deferred_size_adjustments(
+            _base_size_usd,
+            setup,
+            cfg,
+            volatile_choppy_gate=_volatile_choppy_gate,
+            btc_size_scale=_btc_size_scale,
+            direction=_direction,
+            decision=decision,
+            is_strategy_signal=_is_strategy_signal,
+            green_tape_rocket=_rocket_tape_entry,
+        )
+        logger.info(
+            f"[Sizing] {symbol} deferred multipliers: "
+            f"{format_size_multipliers(_size_mults)} "
+            f"base=${_base_size_usd:.2f} adj=${size_usd:.2f}"
+        )
 
         # Cap: use regime-dynamic max_single_pct (from BigBrother) instead of static config.
         # For futures, size_usd is NOTIONAL so cap must be leverage-aware.
@@ -1923,7 +2497,13 @@ async def _run_cycle():
             logger.info(
                 f"[Sizing] {symbol} equity=${equity:.2f} floor=${_MIN_MARGIN_FLOOR:.2f} margin=${_margin_usd:.2f}"
             )
-            if _margin_usd < _MIN_MARGIN_FLOOR:
+            if _margin_usd < _MIN_MARGIN_FLOOR and (
+                should_apply_margin_floor(_size_mults)
+                or (
+                    _rocket_tape_entry
+                    and float(_size_mults.get("combined", 1.0) or 1.0) >= 0.25
+                )
+            ):
                 _new_size = _MIN_MARGIN_FLOOR * _trade_leverage
                 # Don't let the floor push us above available cash
                 if _uses_exchange_account_state():
@@ -1931,6 +2511,11 @@ async def _run_cycle():
                 size_usd = _new_size
                 logger.info(
                     f"[Sizing] {symbol} margin floor applied: ${_margin_usd:.0f} → {size_usd / _trade_leverage:.0f}"
+                )
+            elif _margin_usd < _MIN_MARGIN_FLOOR:
+                logger.info(
+                    f"[Sizing] {symbol} margin floor skipped after de-risking: "
+                    f"margin=${_margin_usd:.0f} floor=${_MIN_MARGIN_FLOOR:.0f}"
                 )
             logger.info(
                 f"[Sizing] {symbol} FINAL notional=${size_usd:.0f} margin=${size_usd / _trade_leverage:.0f} "
@@ -1970,6 +2555,14 @@ async def _run_cycle():
                     "synced_holding",
                     "exchange_holding",
                 ):
+                    if _choppy_blocks_long_setup(
+                        setup, _current_regime, _effective_regime, _direction
+                    ):
+                        trace["steps"].append(f"skip_scale_choppy_vwap:{symbol}")
+                        logger.info(
+                            f"[Swarm] {symbol} scale blocked: choppy vwap/momentum long"
+                        )
+                        continue
                     try:
                         _scale_price = await _execution.get_current_price(symbol)
                         if _scale_price > 0 and size_usd >= _MIN_POSITION_USD:
@@ -2001,36 +2594,80 @@ async def _run_cycle():
             continue
 
         # ── Direction gate ─────────────────────────────────────────────────
-        # v7.2: Shorts DISABLED. 0% win rate across ~17 short trades (net -$300+).
-        # Crypto altcoins have structural long bias; shorts fight gravity.
-        # v8.8: When SHORTS_ENABLED=false, short signals are now SHADOW-LOGGED
-        # to data/shadow_shorts.jsonl for later analysis. Zero real-money risk —
-        # we accumulate hypothetical entries to evaluate whether the proven
-        # vwap_momentum LONG setup also works as a mirrored SHORT setup before
-        # ever enabling live shorts.
-        _direction = setup.get("direction", "long")
-        _shorts_enabled = bool(getattr(cfg, "shorts_enabled", False))
-        if _direction == "short" and not _shorts_enabled:
-            trace["steps"].append(f"shadow_short:{symbol}")
-            try:
-                from src.shadow_logger import log_short_signal, log_vwap_sl_audit
-                log_short_signal(
-                    symbol=symbol,
-                    setup=setup,
-                    market_ctx={
-                        "regime": _current_regime,
-                        "btc_score": _btc_score,
-                        "btc_bullish": bool(_btc_momentum.get("bullish", False)),
-                    },
+        # v8.8: Shadow-log shorts when pipeline off or Phase B not promoted.
+        # v9.14 Phase B: live shorts only when SHORTS_LIVE_ENABLED + promotion gates pass.
+        if _direction == "short":
+            _shorts_enabled = bool(getattr(cfg, "shorts_enabled", False))
+            _shorts_live = bool(getattr(cfg, "shorts_live_enabled", False))
+            _gate_ok = bool(setup.get("_short_gate_ok"))
+            _gate_reason = str(setup.get("_short_gate_reason") or "not_scored")
+
+            if not _shorts_enabled or not _shorts_live or not _gate_ok:
+                trace["steps"].append(
+                    f"shadow_short:{symbol}:live={_shorts_live}:gate={_gate_reason}"
                 )
-            except Exception as _e:
-                logger.debug(f"[ShadowShort] {symbol} log failed: {_e}")
+                try:
+                    from src.shadow_logger import log_short_signal
+
+                    log_short_signal(
+                        symbol=symbol,
+                        setup=setup,
+                        market_ctx={
+                            "regime": _current_regime,
+                            "btc_score": _btc_score,
+                            "btc_bullish": bool(_btc_momentum.get("bullish", False)),
+                            "gate_ok": _gate_ok,
+                            "gate_reason": _gate_reason,
+                            "shorts_live": _shorts_live,
+                        },
+                    )
+                except Exception as _e:
+                    logger.debug(f"[ShadowShort] {symbol} log failed: {_e}")
+                continue
+
+            logger.info(
+                f"[Swarm] {symbol} SHORT LIVE approved: gate={_gate_reason} "
+                f"conf={float(setup.get('entry_confidence') or 0):.0f} "
+                f"btc={_btc_score:.2f}"
+            )
+
+        # v9.12: Empty allowlist = block longs (unless volatile+choppy safe pass).
+        if (
+            _allowlist_empty_blocks
+            and _direction == "long"
+            and not setup.get("volatile_choppy_pass")
+        ):
+            trace["steps"].append(f"skip_empty_allowlist:{symbol}")
+            logger.info(
+                f"[Swarm] {symbol} skipped: regime {_current_regime} allowlist empty (block all longs)"
+            )
             continue
 
-        # ── BTC Graduated Sizing Gate (v7.4) ──────────────────────────────
-        # Replaces binary block with size scaling. Hard block only on BTC crash (<0.25).
-        # Quality override: strong signals get boosted BTC scale (up to 1.0x).
-        _is_strategy_signal = bool(setup.get("strategy", ""))
+        # v9.11: Enforce watcher volume floor on every entry (not just scan).
+        _setup_vol = float(setup.get("vol_usd", 0) or 0)
+        _vol_floor = _min_entry_volume_usd(_current_regime)
+        if _setup_vol > 0 and _setup_vol < _vol_floor:
+            trace["steps"].append(
+                f"skip_vol_floor:{symbol}:${_setup_vol/1e6:.2f}M<{_vol_floor/1e6:.1f}M"
+            )
+            logger.info(
+                f"[Swarm] {symbol} skipped: vol ${_setup_vol/1e6:.2f}M "
+                f"< floor ${_vol_floor/1e6:.1f}M (regime={_current_regime})"
+            )
+            continue
+
+        # v9.11: 5m dump gate — strategy/regime signals bypass analyzer; re-check here.
+        if _direction == "long" and not setup.get("passed_5m_dump_gate"):
+            try:
+                if _analyzer and await _analyzer.is_long_dump_blocked(symbol):
+                    trace["steps"].append(f"skip_5m_dump_gate:{symbol}")
+                    logger.info(
+                        f"[Swarm] {symbol} skipped: 5m dump gate (0/5 green candles)"
+                    )
+                    continue
+            except Exception as _dg_err:
+                logger.debug(f"[Swarm] dump gate error {symbol}: {_dg_err}")
+
         if _direction == "long":
             _base = symbol.replace("/USDT", "").replace(":USDT", "")
             _is_short_token = any(_base.endswith(sfx) for sfx in ("3S", "5S", "DOWN"))
@@ -2058,9 +2695,25 @@ async def _run_cycle():
 
         # Session churn guard — block tokens entered 3+ times in last 4h
         # Prevents repeatedly re-entering the same failing token (TRX 16×, ANIME 14×).
-        if _position_manager.is_symbol_churning(symbol):
+        # v9.17: Bull-capture tape relaxes to 1 entry per 4h window for longs.
+        if _direction == "long" and _is_bull_capture_tape(
+            _current_regime, _pct_up5, cfg
+        ):
+            _churning = _position_manager.is_symbol_churning(
+                symbol,
+                window_hours=float(cfg.bull_capture_churn_window_hours),
+                max_entries=int(cfg.bull_capture_churn_max_entries),
+            )
+            _churn_label = (
+                f"{cfg.bull_capture_churn_max_entries}+ entries in "
+                f"{cfg.bull_capture_churn_window_hours:.0f}h (bull-capture)"
+            )
+        else:
+            _churning = _position_manager.is_symbol_churning(symbol)
+            _churn_label = "3+ entries in 4h"
+        if _churning:
             trace["steps"].append(f"skip_churn:{symbol}")
-            logger.info(f"[Swarm] {symbol} skipped: churn guard (3+ entries in 4h)")
+            logger.info(f"[Swarm] {symbol} skipped: churn guard ({_churn_label})")
             continue
 
         # v6.0 OVERHAUL: symbol blacklist — block 0% WR repeat losers
@@ -2083,22 +2736,24 @@ async def _run_cycle():
             )
             continue
 
-        # v3.1: Choppy regime — additional ta_score gate (only high-quality breakouts)
-        # v7.3: use max of choppy_min_ta and dynamic drawdown-scaled min
-        _effective_min_ta = (
-            max(_choppy_min_ta, _dynamic_min_ta)
-            if _choppy_min_ta > 0
-            else _dynamic_min_ta
+        # v9.11: Regime-aware min ta_score (sideways/choppy) + legacy choppy gate.
+        _regime_min_ta = _regime_min_ta_score(_effective_regime)
+        _effective_min_ta = max(
+            _regime_min_ta,
+            _choppy_min_ta if _choppy_min_ta > 0 else 0.0,
+            _dynamic_min_ta,
         )
-        if _effective_min_ta > 0 and not _is_strategy_signal:
+        if _effective_min_ta > 0:
             ta_score_check = float(setup.get("ta_score", 0.0))
+            rank_score = _composite_rank_score(setup)
             if ta_score_check < _effective_min_ta:
                 trace["steps"].append(
                     f"skip_ta_gate:{symbol}:score={ta_score_check:.0f}<{_effective_min_ta:.0f}"
                 )
                 logger.info(
                     f"[Swarm] {symbol} skipped: min ta_score {_effective_min_ta:.0f} "
-                    f"(got {ta_score_check:.0f}, regime={_current_regime}, dd={_dd_current:.1%})"
+                    f"(got {ta_score_check:.0f}, rank={rank_score:.1f}, "
+                    f"regime={_current_regime}, dd={_dd_current:.1%})"
                 )
                 continue
 
@@ -2132,15 +2787,49 @@ async def _run_cycle():
             regime_max_positions=_regime_max_positions,
             regime_max_exposure_pct=_regime_max_exposure,
             setup_type=setup.get("setup_type"),
+            regime=_current_regime,
+            breadth_pct_up5=_pct_up5,
         )
+        if not can_open and gate_reason.startswith("correlation_guard"):
+            rotated = await _attempt_rank_rotation(
+                setup, _setup_rank_score, _current_regime, cycle, trace
+            )
+            if rotated:
+                open_syms = _position_manager.get_open_symbols()
+                can_open, gate_reason = _risk_manager.can_open_position(
+                    current_equity=equity,
+                    open_count=_position_manager.bot_open_count,
+                    current_exposure_usd=_position_manager.get_bot_exposure_usd(),
+                    symbol=symbol,
+                    open_symbols=open_syms,
+                    regime_max_positions=_regime_max_positions,
+                    regime_max_exposure_pct=_regime_max_exposure,
+                    setup_type=setup.get("setup_type"),
+                    regime=_current_regime,
+                    breadth_pct_up5=_pct_up5,
+                )
         if not can_open:
-            # v7.3: Rotation DISABLED. 14 rotated_out trades = 0% win rate, -$839.
-            # Closing a loser to open another loser is paying fees twice.
-            # Let positions hit SL or trail naturally — don't prematurely kill them.
             trace["steps"].append(f"risk_block:{symbol}:{gate_reason}")
             logger.info(f"[Swarm] {symbol} blocked: {gate_reason}")
             asyncio.create_task(
                 _save_rejected_setup_to_db(setup, gate_reason, "risk_gate")
+            )
+            continue
+
+        # v9.23: Live playbook — block bleeding families (shadow-only, no live orders).
+        if (
+            _direction == "long"
+            and cfg.live_bad_family_shadow_only
+            and is_live_playbook_blocked(
+                setup.get("setup_type", ""), cfg, regime=_current_regime
+            )
+        ):
+            trace["steps"].append(
+                f"bad_family_shadow_only:{symbol}:{setup.get('setup_type')}"
+            )
+            logger.info(
+                f"[Swarm] {symbol} skipped: bad_family_shadow_only "
+                f"setup={setup.get('setup_type')} (live playbook reset)"
             )
             continue
 
@@ -2163,10 +2852,15 @@ async def _run_cycle():
 
 
         try:
+            _tier1_r = (
+                cfg.bull_tier1_r_multiple
+                if str(_current_regime).lower() == "bull"
+                else cfg.tier1_r_multiple
+            )
             pos = await _position_manager.open_position(
                 setup=setup,
                 amount_usd=size_usd,
-                tier1_r=cfg.tier1_r_multiple,
+                tier1_r=_tier1_r,
                 tier2_r=cfg.tier2_r_multiple,
             )
         except Exception as exc:
@@ -2224,18 +2918,8 @@ async def _run_cycle():
         if exit_result and exit_result.get("pnl_usd") is not None:
             pnl = float(exit_result["pnl_usd"])
             pnl_pct = float(exit_result.get("pnl_pct", 0))
-            r_mult = float(exit_result.get("decision", {}).get("r_multiple", 0))
             hold_h = float(exit_result.get("hold_time_hours", 0))
-            _risk_manager.record_trade(
-                pnl,
-                pnl_pct,
-                r_mult,
-                setup_type=exit_result.get("setup_type"),
-                symbol=exit_result.get("symbol"),
-            )
-            STATE["total_pnl_usd"] += pnl
-            STATE["day_pnl_usd"] += pnl
-            await _save_trade_to_db(exit_result)
+            await _handle_position_exit(exit_result)
             # v9.0 SHADOW: audit vwap SL width outcome for potential v9.1 cap rule
             try:
                 log_vwap_sl_audit(
@@ -2477,6 +3161,8 @@ async def _tick_positions() -> list[dict]:
     regime_params["regime"] = STATE.get(
         "regime", "sideways"
     )  # explicit name for is_aggressive check
+    _breadth = getattr(_watcher, "last_breadth", None) or {}
+    regime_params["breadth_pct_up5"] = float(_breadth.get("pct_up5") or 0.0) * 100.0
     exits = await _position_manager.update_all(regime_params=regime_params)
     # Persist all open positions to DB so trailing_stop, highest_price,
     # exchange_sl_order_id etc. survive restarts. With 8-10 positions max,
@@ -2839,13 +3525,9 @@ async def _sweep_orphan_algo_orders_and_positions():
                 if pos.status != "open":
                     continue
                 if pos.symbol not in exchange_symbols:
-                    # Position doesn't exist on exchange — just remove from bot
-                    # tracking.  Do NOT try _execute_exit (sends a sell order to
-                    # Binance which fails with -2022 ReduceOnly rejected, racks up
-                    # exit-failure counts, and blocks ALL new entries).
                     logger.warning(
                         f"[OrphanSweep] Bot tracks {pos.symbol} but exchange has NO position "
-                        f"→ removing from tracking (no exchange order needed)"
+                        f"→ reconciling via _execute_exit (no market order)"
                     )
                     try:
                         current_price = (
@@ -2855,89 +3537,21 @@ async def _sweep_orphan_algo_orders_and_positions():
                         )
                         if current_price <= 0:
                             current_price = pos.entry_price
-                        # v7.7: Reconcile PnL from actual exchange fill history
-                        # instead of current price. Exchange-side algo SL/TP fires
-                        # at a specific price that's usually DIFFERENT from the
-                        # current tick price by the time orphan-sweep runs.
-                        (
-                            pnl_usd,
-                            exit_price,
-                            _os_fees,
-                            _os_from_fills,
-                        ) = await _position_manager._reconcile_exit_from_fills(
-                            pos, current_price
+                        exit_result = await _position_manager._execute_exit(
+                            pos,
+                            current_price,
+                            "stop_loss",
+                            pos.amount,
                         )
-                        if _os_from_fills:
-                            pos.total_fees_usd += _os_fees
-                            current_price = exit_price
+                        if exit_result:
+                            await _handle_position_exit(exit_result)
                             logger.info(
-                                f"[OrphanSweep] {pos.symbol} reconciled: "
-                                f"exit=${exit_price:.6f} PnL=${pnl_usd:+.2f}"
+                                f"[OrphanSweep] Closed {pos.symbol}: "
+                                f"pnl=${float(exit_result.get('pnl_usd', 0)):+.2f} "
+                                f"reason={exit_result.get('close_reason')}"
                             )
-                        if pos.side == "short":
-                            pnl_pct = (
-                                (pos.entry_price - current_price)
-                                / pos.entry_price
-                                * 100.0
-                            )
-                        else:
-                            pnl_pct = (
-                                (current_price - pos.entry_price)
-                                / pos.entry_price
-                                * 100.0
-                            )
-                        pos.status = "closed"
-                        pos.closed_at = int(time.time())
-                        pos.close_reason = "ghost_close_sync"
-                        # Clear any exit failure count so has_failed_exits unblocks
-                        _position_manager._exit_failure_count.pop(pos.id, None)
-                        closed = {
-                            "symbol": pos.symbol,
-                            "side": pos.side,
-                            "entry_price": pos.entry_price,
-                            "exit_price": current_price,
-                            "pnl_usd": pnl_usd,
-                            "pnl_pct": pnl_pct,
-                            "close_reason": "ghost_close_sync",
-                            "exit_reason": "ghost_close_sync",
-                            "hold_hours": pos.hold_time_hours(),
-                            "hold_time_hours": pos.hold_time_hours(),
-                            "amount_usd": pos.amount_usd,
-                            "margin_usd": pos.margin_usd,
-                            "leverage": pos.leverage,
-                            "setup_type": pos.setup_type,
-                            "status": "closed",
-                            "exchange_mode": cfg.exchange_mode,
-                            "trading_mode": STATE.get("trading_mode", "spot"),
-                            "opened_at": pos.opened_at,
-                            "closed_at": pos.closed_at,
-                            "total_fees_usd": pos.total_fees_usd,
-                            "regime": STATE.get("regime", "unknown"),
-                        }
-                        _position_manager._closed_history.append(closed)
-                        if len(_position_manager._closed_history) > 200:
-                            _position_manager._closed_history = (
-                                _position_manager._closed_history[-200:]
-                            )
-                        del _position_manager._positions[pos_id]
-                        active_positions.set(len(_position_manager._positions))
-                        if _db is not None:
-                            await _save_trade_to_db(closed)
-                            await _db.positions.update_one(
-                                {"id": pos.id},
-                                {
-                                    "$set": {
-                                        "status": "closed",
-                                        "close_reason": "ghost_close_sync",
-                                    }
-                                },
-                            )
-                        logger.info(
-                            f"[OrphanSweep] Removed {pos.symbol} from tracking: "
-                            f"pnl=${pnl_usd:.2f} ({pnl_pct:+.1f}%)"
-                        )
                     except Exception as ge:
-                        logger.debug(
+                        logger.warning(
                             f"[OrphanSweep] Ghost-close error for {pos.symbol}: {ge}"
                         )
 
@@ -3264,6 +3878,42 @@ async def _update_equity():
 
 
 # ── MongoDB helpers ──────────────────────────────────────────────────────────
+async def _handle_position_exit(exit_result: dict) -> None:
+    """Persist closed trade, update position doc, and feed risk manager."""
+    if not exit_result or exit_result.get("pnl_usd") is None:
+        return
+    pnl = float(exit_result["pnl_usd"])
+    pnl_pct = float(exit_result.get("pnl_pct", 0))
+    r_mult = float(exit_result.get("decision", {}).get("r_multiple", 0))
+    _risk_manager.record_trade(
+        pnl,
+        pnl_pct,
+        r_mult,
+        setup_type=exit_result.get("setup_type"),
+        symbol=exit_result.get("symbol"),
+    )
+    STATE["total_pnl_usd"] += pnl
+    STATE["day_pnl_usd"] += pnl
+    await _save_trade_to_db(exit_result)
+    if _db is not None and exit_result.get("id"):
+        try:
+            await _db.positions.update_one(
+                {"id": exit_result["id"]},
+                {
+                    "$set": {
+                        "status": "closed",
+                        "close_reason": exit_result.get("close_reason"),
+                        "closed_at": exit_result.get("closed_at"),
+                        "pnl_usd": pnl,
+                        "pnl_pct": pnl_pct,
+                        "exit_price": exit_result.get("exit_price"),
+                    }
+                },
+            )
+        except Exception as _pe:
+            logger.debug(f"[DB] position close update failed: {_pe}")
+
+
 async def _save_position_to_db(pos):
     """Upsert an open position document so we can recover it after a crash."""
     if _db is None:
@@ -3298,9 +3948,15 @@ async def _save_trade_to_db(trade: dict):
             or doc.get("closed_at")
         ):
             doc["status"] = "closed"
+        doc.setdefault("posterior", doc.get("posterior"))
+        if doc.get("posterior") is None and isinstance(doc.get("decision"), dict):
+            doc["posterior"] = doc["decision"].get("posterior")
+        doc.setdefault("ta_score", doc.get("ta_score"))
         doc.setdefault("btc_momentum_score_at_entry", float(STATE.get("btc_momentum_score", 0.0)))
         doc.setdefault("btc_trend_bullish_at_entry", bool(STATE.get("btc_trend_bullish", False)))
         doc.setdefault("btc_price_at_entry", float(STATE.get("btc_price", 0.0)))
+        doc.setdefault("total_fees_usd", float(doc.get("fee_usd") or 0.0))
+        doc.setdefault("fee_usd", float(doc.get("total_fees_usd") or 0.0))
         doc["saved_at"] = int(time.time())
         await _db.trades.insert_one(doc)
     except Exception as e:
@@ -3457,13 +4113,32 @@ async def _recover_positions_from_db():
                         f"[Recovery] {symbol} shows {live_qty:.6f} on exchange "
                         f"vs. {pos.amount:.6f} expected — skipping (already closed?)"
                     )
-                    # Mark closed in DB so we don't revisit it
-                    try:
-                        await _db.positions.update_one(
-                            {"id": pos.id}, {"$set": {"status": "closed_on_restart"}}
+                    _recovery_exchange = (
+                        _futures_exchange if _is_futures_recovery else _exchange
+                    )
+                    _exit_result = None
+                    if _recovery_exchange is not None:
+                        _exit_result = await try_backfill_restart_pnl(
+                            pos,
+                            symbol,
+                            _recovery_exchange,
+                            enabled=bool(cfg.restart_pnl_backfill_enabled),
                         )
-                    except Exception:
-                        pass
+                    if _exit_result:
+                        await _handle_position_exit(_exit_result)
+                        logger.info(
+                            f"[Recovery] {symbol} restart-PnL backfilled: "
+                            f"${_exit_result['pnl_usd']:+.2f} "
+                            f"({_exit_result['close_reason']})"
+                        )
+                    else:
+                        try:
+                            await _db.positions.update_one(
+                                {"id": pos.id},
+                                {"$set": {"status": "closed_on_restart"}},
+                            )
+                        except Exception:
+                            pass
                     continue
                 # Correct the amount to what the exchange actually holds
                 pos.amount = live_qty
@@ -3743,6 +4418,8 @@ async def _recover_positions_from_db():
             _risk_manager._consecutive_losses = 0
             _risk_manager._consecutive_wins = 0
             _risk_manager._pause_until = None
+            _risk_manager._setup_pause_until = {}
+            _risk_manager._runtime_setup_pause_until = {}
             _risk_manager._day_trade_count = 0
             # v7.7: Mark end of historical seed. Rolling-WR gate now sees 0
             # session trades → will NOT fire a cooldown until 10 fresh live
@@ -3902,11 +4579,25 @@ async def _get_exchange_account_snapshot() -> dict:
     # ── Futures mode: fetch positions from exchange ──────────────────────
     if _is_futures_snap:
         snap = await _get_futures_account_snapshot(cash_usd, tracked_by_symbol)
-        # Use cycle-updated equity which includes non-USDT coin holdings (e.g. BNB
-        # in futures wallet).  The snapshot recalculates from USDT-only cash_usd.
-        snap["equity"] = round(
-            STATE.get("current_equity", snap["equity"]), 2
-        )
+        # Prefer live futures wallet (cash + margin). Do NOT keep PAPER_BALANCE
+        # fallback ($1000) when the futures wallet is empty — capital may live
+        # on Spot under YOLO.
+        live_eq = float(snap.get("equity") or 0.0)
+        open_n = int(snap.get("open_count") or 0)
+        if live_eq > 0.5 or open_n > 0 or float(cash_usd or 0) > 0.5:
+            # Keep higher of live vs STATE only when STATE is also from a real
+            # futures cycle (non-USDT collateral like BNB). Cap: never invent
+            # equity when wallet is empty.
+            state_eq = float(STATE.get("current_equity") or 0.0)
+            if state_eq > live_eq and state_eq < live_eq * 1.25 and live_eq > 0:
+                snap["equity"] = round(state_eq, 2)
+            else:
+                snap["equity"] = round(live_eq, 2)
+            STATE["current_equity"] = snap["equity"]
+        else:
+            snap["equity"] = 0.0
+            snap["desk_note"] = "futures_wallet_empty_see_yolo_spot"
+            STATE["current_equity"] = 0.0
         return snap
 
     # ── Spot mode: scan coin holdings in balance ────────────────────────
@@ -4468,6 +5159,19 @@ async def _build_ws_payload() -> dict:
 # ── FastAPI app ───────────────────────────────────────────────────────────────
 app = FastAPI(title="Moonshot-CEX API", version="1.0.0", lifespan=lifespan)
 
+# MoonShotCEX-YOLO portfolio engine routes
+try:
+    from yolo.api_routes import router as yolo_router
+    app.include_router(yolo_router)
+except Exception as _yolo_err:  # noqa: BLE001
+    logger.warning(f"YOLO routes not mounted: {_yolo_err}")
+
+try:
+    from dex.api_routes import router as dex_router
+    app.include_router(dex_router)
+except Exception as _dex_err:  # noqa: BLE001
+    logger.warning(f"DEX routes not mounted: {_dex_err}")
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -4898,12 +5602,19 @@ async def portfolio():
         total_pnl = pnl_data["pnl"]
         day_pnl = pnl_data["day_pnl"]
 
+        # Empty futures wallet: don't show phantom PnL from old fill matching /
+        # PAPER_BALANCE-era snapshots (e.g. +$777 with $0 wallet).
+        if eq < 1 and int(snapshot.get("open_count") or 0) == 0:
+            total_pnl = 0.0
+            day_pnl = 0.0
+
         # Keep STATE in sync so swarm/status also shows real PnL
         STATE["total_pnl_usd"] = total_pnl
         STATE["day_pnl_usd"] = day_pnl
-
-        # Update equity tracking
-        if eq > 0:
+        if eq < 1 and int(snapshot.get("open_count") or 0) == 0:
+            STATE["current_equity"] = 0.0
+            STATE["peak_equity"] = 0.0
+        elif eq > 0:
             STATE["current_equity"] = eq
             if eq > STATE.get("peak_equity", 0):
                 STATE["peak_equity"] = eq
@@ -4921,6 +5632,10 @@ async def portfolio():
             "exposure_usd": snapshot["exposure_usd"],
             "health": health,
             "source": snapshot["source"],
+            "desk": "futures",
+            "desk_note": snapshot.get("desk_note"),
+            # Spot+Alpha book lives under /api/yolo/* — Overwatch is futures-only.
+            "active_book": "yolo_spot" if eq < 1 and snapshot.get("open_count", 0) == 0 else "futures",
         }
         _portfolio_cache = res
         _portfolio_cache_time = time.time()

@@ -8,10 +8,12 @@ import {
   Building2,
   Settings,
   Brain,
+  Rocket,
 } from "lucide-react";
 
 const NAV = [
   { href: "/", icon: LayoutDashboard, label: "Home" },
+  { href: "/yolo", icon: Rocket, label: "YOLO" },
   { href: "/positions", icon: TrendingUp, label: "Positions" },
   { href: "/agents", icon: Activity, label: "Agents" },
   { href: "/intelligence", icon: Brain, label: "Intel" },

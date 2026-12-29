@@ -12,6 +12,7 @@ Multi-timeframe:
 """
 from __future__ import annotations
 
+import time
 from typing import Optional
 
 import numpy as np
@@ -31,7 +32,7 @@ class VWAPMomentumStrategy(BaseStrategy):
     ATR_TP1_MULT = 1.0          # v9.1 Rec #9: TP1 = 1×ATR (dynamic, was fixed 2×)
     ATR_TP_MULT = 2.5           # TP2/full exit = 2.5×ATR (extended runner target)
     ATR_TRAIL_MULT = 1.5        # v9.5 R4: Trailing distance = 1.5x ATR (was 1.0x). Wider ATR trail prevents zig-zag noise from stopping out runners before reaching TP2.
-    TRAIL_ACTIVATE_PCT = 1.5    # activate trailing early — catch momentum
+    TRAIL_ACTIVATE_PCT = 1.2    # v9.12: was 1.5 — activate trail sooner (data: trail path +$103)
     TRAIL_DISTANCE_PCT = 1.2    # tight trail to lock in gains
     MAX_HOLD_MINUTES = 180      # 3h max — momentum trades are fast
 
@@ -74,9 +75,16 @@ class VWAPMomentumStrategy(BaseStrategy):
         vwap_val = cum_tp_vol / cum_vol if cum_vol > 0 else price
 
         # ── Volume breakout detection ────────────────────────────────────────
-        avg_vol = np.mean(volumes_1h[-20:]) if len(volumes_1h) >= 20 else np.mean(volumes_1h)
+        # v9.8: pro-rate in-progress 1h candle vs completed-bar average
+        completed_vols = volumes_1h[-21:-1] if len(volumes_1h) >= 21 else volumes_1h[:-1]
+        if not completed_vols:
+            return None
+        avg_vol = float(np.mean(completed_vols))
         current_vol = volumes_1h[-1]
-        vol_ratio = current_vol / avg_vol if avg_vol > 0 else 1.0
+        raw_vol_ratio = current_vol / avg_vol if avg_vol > 0 else 1.0
+        ts_last_ms = float(data_1h[-1, 0])
+        elapsed_frac = max(0.25, min(1.0, (time.time() * 1000 - ts_last_ms) / 3_600_000))
+        vol_ratio = (current_vol / elapsed_frac) / avg_vol if avg_vol > 0 else 1.0
 
         if vol_ratio < self.VOL_THRESHOLD:
             return None  # no volume = no breakout
@@ -208,7 +216,10 @@ class VWAPMomentumStrategy(BaseStrategy):
             tp2_pct=abs((tp2 - price) / price * 100),
             confidence=score / 100.0,
             setup_type="vwap_momentum_breakout",
-            reason=f"VWAP breakout: {vwap_distance_pct:.2f}%, Vol: {vol_ratio:.1f}x",
+            reason=(
+                f"VWAP breakout: {vwap_distance_pct:.2f}%, "
+                f"Vol: {vol_ratio:.1f}x (raw {raw_vol_ratio:.1f}x @ {elapsed_frac:.0%} elapsed)"
+            ),
             timeframe="1h",
             trail_activate_pct=self.config.get("trail_activate_pct", self.TRAIL_ACTIVATE_PCT),
             trail_distance_pct=self.config.get("trail_distance_pct", self.TRAIL_DISTANCE_PCT),

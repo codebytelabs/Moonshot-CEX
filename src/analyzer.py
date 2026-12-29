@@ -8,6 +8,7 @@ from typing import Optional
 from loguru import logger
 import numpy as np
 
+from .config import get_settings
 from .exchange_ccxt import ExchangeConnector
 from .redis_client import RedisClient
 from .watcher import _compute_rsi, _compute_macd_hist, _compute_obv, _ema
@@ -41,7 +42,27 @@ class AnalyzerAgent:
         self.min_score = min_score
         self.top_n = top_n
 
-    async def analyze(self, candidates: list[dict], regime: str = "sideways") -> list[dict]:
+    async def is_long_dump_blocked(self, symbol: str) -> bool:
+        """Return True when 5m structure is actively dumping (0/5 green candles)."""
+        try:
+            ohlcv = await self.exchange.fetch_ohlcv(symbol, "5m", limit=10)
+            if not ohlcv or len(ohlcv) < 6:
+                return False
+            closes = [float(c[4]) for c in ohlcv]
+            green_count = sum(
+                1 for i in range(-5, 0) if closes[i] > closes[i - 1]
+            )
+            return green_count < 1
+        except Exception as e:
+            logger.debug(f"[Analyzer] dump gate check failed for {symbol}: {e}")
+            return False
+
+    async def analyze(
+        self,
+        candidates: list[dict],
+        regime: str = "sideways",
+        breadth: Optional[dict] = None,
+    ) -> list[dict]:
         """
         Run multi-timeframe TA on top watcher candidates.
         Returns list of setups sorted by ta_score descending.
@@ -56,7 +77,7 @@ class AnalyzerAgent:
         effective_min_score = self.min_score + regime_boost
 
         for candidate in candidates:
-            setup = await self._analyze_symbol(candidate, regime=regime)
+            setup = await self._analyze_symbol(candidate, regime=regime, breadth=breadth)
             if setup and setup["ta_score"] >= effective_min_score:
                 results.append(setup)
 
@@ -68,7 +89,12 @@ class AnalyzerAgent:
         logger.info(f"[Analyzer] Analyzed {len(candidates)} candidates → {len(top)} setups [{elapsed:.1f}s]")
         return top
 
-    async def _analyze_symbol(self, candidate: dict, regime: str = "sideways") -> Optional[dict]:
+    async def _analyze_symbol(
+        self,
+        candidate: dict,
+        regime: str = "sideways",
+        breadth: Optional[dict] = None,
+    ) -> Optional[dict]:
         symbol = candidate["symbol"]
         price = candidate.get("price", 0.0)
         if price <= 0:
@@ -120,12 +146,29 @@ class AnalyzerAgent:
             closes_4h = tf_data["4h"][:, 4]
             if len(closes_4h) >= 99:
                 ema99_4h = _ema(closes_4h, 99)
-                if direction == "long" and closes_4h[-1] < ema99_4h * 0.98:
+                cfg = get_settings()
+                _rally = bool(
+                    breadth
+                    and float(breadth.get("pct_up5") or 0) >= cfg.breadth_rally_pct_up5
+                    and float(breadth.get("median_24h") or 0) >= cfg.breadth_rally_median_24h
+                )
+                _tol = cfg.ema99_rally_tolerance if _rally else 0.98
+                if direction == "long" and closes_4h[-1] < ema99_4h * _tol:
                     logger.info(
                         f"[Analyzer] {symbol} BLOCKED: price {closes_4h[-1]:.6f} "
-                        f"< 4H EMA99 {ema99_4h:.6f} * 0.98 (below macro trend)"
+                        f"< 4H EMA99 {ema99_4h:.6f} * {_tol:.2f} (below macro trend)"
                     )
                     return None
+                elif (
+                    direction == "long"
+                    and _rally
+                    and closes_4h[-1] < ema99_4h * 0.98
+                ):
+                    logger.info(
+                        f"[Analyzer] {symbol} EMA99 RALLY TOLERANCE: price {closes_4h[-1]:.6f} "
+                        f"between EMA99*{cfg.ema99_rally_tolerance:.2f} and EMA99*0.98 "
+                        f"(ema99={ema99_4h:.6f}, breadth pct_up5={float(breadth.get('pct_up5') or 0):.1%})"
+                    )
                 elif direction == "short" and closes_4h[-1] > ema99_4h * 1.02:
                     logger.info(
                         f"[Analyzer] {symbol} SHORT BLOCKED: price {closes_4h[-1]:.6f} "
@@ -359,6 +402,7 @@ class AnalyzerAgent:
             "price": price,
             "watcher_score": candidate.get("score", 0.0),
             "rsi_5m": candidate.get("rsi", 50.0),
+            "passed_5m_dump_gate": True,
             "vol_usd": candidate.get("vol_usd", 0.0),
             "vol_ratio": candidate.get("vol_ratio", 1.0),
             "pct_change_24h": candidate.get("pct_change_24h", 0.0),
@@ -430,8 +474,14 @@ class AnalyzerAgent:
 
     def _finalize_setup_type(self, setup_type: str, fast_track: bool, direction: str = "long") -> Optional[str]:
         if setup_type != "neutral":
+            # v9.27: FAST-TRACK approves pullback-shaped entries — relabel momentum
+            # so live playbook does not shadow-drop at merge (merged=0 bug).
+            if fast_track and direction == "long" and setup_type == "momentum":
+                return "pullback"
             return setup_type
-        return ("momentum_short" if direction == "short" else "momentum") if fast_track else None
+        if fast_track:
+            return "momentum_short" if direction == "short" else "pullback"
+        return None
 
     def _classify_setup(self, tf_data: dict, ta_scores: dict, direction: str = "long") -> str:
         score_5m = ta_scores.get("5m", 0.0)
@@ -599,6 +649,7 @@ class AnalyzerAgent:
     def _extract_ml_features(self, tf_data: dict, candidate: dict) -> dict:
         features = {
             "rsi_5m": candidate.get("rsi", 50.0),
+            "passed_5m_dump_gate": True,
             "vol_ratio_5m": candidate.get("vol_ratio", 1.0),
             "pct_change_24h": candidate.get("pct_change_24h", 0.0),
             "ema_aligned": float(candidate.get("ema_aligned", False)),

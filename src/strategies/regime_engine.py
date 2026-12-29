@@ -1,6 +1,10 @@
 """
 RegimeEngine v7.0 — Regime-Adaptive Strategy Router
 
+Path-forward (2026-07-28): intraday stack is demoted — timing / risk-off only.
+It is NOT the capital allocator. Live capital → `src.portfolio.trend_sleeve`
+(spot long-or-cash). See `src.portfolio.risk_off.cash_dial` for regime→cash.
+
 Dynamically selects and weights trading strategies based on market regime.
 Each strategy has proven edge in specific conditions:
 
@@ -53,7 +57,8 @@ from .base import BaseStrategy, StrategySignal
 # re-engage when regime flips to bull/sideways. This was meant to happen in
 # v8.0 — the 0.50 weight was a "compromise" that turned out to be the bleed.
 REGIME_WEIGHTS = {
-    "bull":     {"ema_trend": 0.00, "vwap_momentum": 1.00, "bb_squeeze": 0.00, "bb_mean_rev": 0.00},
+    # v9.18: rs_continuation complements pullback/VWAP — leader lane when breadth hot.
+    "bull":     {"ema_trend": 0.00, "vwap_momentum": 0.65, "rs_continuation": 0.35, "bb_squeeze": 0.00, "bb_mean_rev": 0.00},
     # v8.9 (2026-05-15): Reverted bear 1.00 → 0.00 after 1,069-signal shadow study.
     # Shadow result: 37.8% WR, PF 0.89, -58.95% hypothetical PnL. Bear shorts FAIL
     # all v8.9 promotion gates conclusively. Bear longs have only 5 lifetime trades
@@ -62,7 +67,7 @@ REGIME_WEIGHTS = {
     # v8.7 philosophy for choppy. Live shorts stay blocked by SHORTS_ENABLED=false
     # AND by zero strategy weight here.
     "bear":     {"ema_trend": 0.00, "vwap_momentum": 0.00, "bb_squeeze": 0.00, "bb_mean_rev": 0.00, "vwap_momentum_short": 1.00, "breakout_short": 1.00},
-    "sideways": {"ema_trend": 0.00, "vwap_momentum": 1.00, "bb_squeeze": 0.00, "bb_mean_rev": 1.00, "vwap_momentum_short": 0.00, "breakout_short": 0.00},
+    "sideways": {"ema_trend": 0.00, "vwap_momentum": 0.55, "rs_continuation": 0.25, "bb_squeeze": 0.00, "bb_mean_rev": 0.45, "vwap_momentum_short": 0.00, "breakout_short": 0.00},
     "choppy":   {"ema_trend": 0.00, "vwap_momentum": 0.00, "bb_squeeze": 0.00, "bb_mean_rev": 0.00, "vwap_momentum_short": 0.50, "breakout_short": 0.50},
 }
 
@@ -93,11 +98,13 @@ class RegimeEngine:
         from .vwap_momentum_short import VWAPMomentumShortStrategy
         from .bb_squeeze import BBSqueezeStrategy
         from .breakout_short import BreakoutShortStrategy
+        from .rs_continuation import RSContinuationStrategy
 
         self._strategies: dict[str, BaseStrategy] = {
             "ema_trend": EMATrendStrategy(exchange, config),
             "bb_mean_rev": BBMeanRevStrategy(exchange, config),
             "vwap_momentum": VWAPMomentumStrategy(exchange, config),
+            "rs_continuation": RSContinuationStrategy(exchange, config),
             "vwap_momentum_short": VWAPMomentumShortStrategy(exchange, config),
             "bb_squeeze": BBSqueezeStrategy(exchange, config),
             "breakout_short": BreakoutShortStrategy(exchange, config),
@@ -139,6 +146,7 @@ class RegimeEngine:
         candidates: list[dict],
         regime: str = "sideways",
         max_signals: int = 5,
+        breadth: Optional[dict] = None,
     ) -> list[StrategySignal]:
         """
         Run all regime-appropriate strategies on candidates, merge and rank signals.
@@ -164,6 +172,18 @@ class RegimeEngine:
 
         weights = self.get_effective_weights(regime)
 
+        # v9.18: RS continuation only when breadth confirms broad rally
+        rs_strat = self._strategies.get("rs_continuation")
+        if rs_strat and weights.get("rs_continuation", 0) > 0:
+            from src.config import get_settings
+
+            cfg = get_settings()
+            pct_up5 = float((breadth or {}).get("pct_up5") or 0.0)
+            min_br = float(cfg.rs_continuation_min_breadth_pct) / 100.0
+            if not cfg.rs_continuation_enabled or pct_up5 < min_br:
+                weights = dict(weights)
+                weights["rs_continuation"] = 0.0
+
         # Only run strategies with weight > 0 for this regime
         active = {name: strat for name, strat in self._strategies.items()
                   if weights.get(name, 0) > 0}
@@ -171,8 +191,20 @@ class RegimeEngine:
         if not active:
             return []
 
-        # Fetch multi-timeframe OHLCV for all candidate symbols
-        symbol_data = await self._fetch_all_ohlcv(candidates)
+        # Merge watcher candidates with RS leader scan (independent of pullback rank)
+        all_candidates = list(candidates)
+        seen = {c.get("symbol") for c in all_candidates if c.get("symbol")}
+        rs_active = active.get("rs_continuation")
+        if rs_active and hasattr(rs_active, "fetch_extra_candidates"):
+            extra = await rs_active.fetch_extra_candidates(regime, breadth)
+            for cand in extra:
+                sym = cand.get("symbol")
+                if sym and sym not in seen:
+                    seen.add(sym)
+                    all_candidates.append(cand)
+
+        need_5m = "rs_continuation" in active
+        symbol_data = await self._fetch_all_ohlcv(all_candidates, include_5m=need_5m)
 
         # Run active strategies in parallel
         tasks = {
@@ -225,13 +257,17 @@ class RegimeEngine:
 
         return top
 
-    async def _fetch_all_ohlcv(self, candidates: list[dict]) -> dict[str, dict[str, np.ndarray]]:
+    async def _fetch_all_ohlcv(
+        self, candidates: list[dict], include_5m: bool = False
+    ) -> dict[str, dict[str, np.ndarray]]:
         """
-        Fetch 1H and 4H OHLCV for all candidate symbols.
-        Returns: {symbol: {"1h": np.ndarray, "4h": np.ndarray}}
+        Fetch OHLCV for all candidate symbols.
+        Returns: {symbol: {"1h": np.ndarray, "4h": np.ndarray, "5m": ...}}
         """
         symbol_data: dict[str, dict[str, np.ndarray]] = {}
         timeframes = ["1h", "4h"]
+        if include_5m:
+            timeframes = ["5m", "1h", "4h"]
 
         async def _fetch_one(symbol: str, tf: str):
             try:

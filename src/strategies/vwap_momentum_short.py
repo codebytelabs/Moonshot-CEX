@@ -10,6 +10,8 @@ from typing import Optional
 import numpy as np
 from loguru import logger
 
+from src.config import get_settings
+
 from .base import BaseStrategy, StrategySignal
 
 
@@ -119,8 +121,8 @@ class VWAPMomentumShortStrategy(BaseStrategy):
         tp2 = price - atr_val * self.ATR_TP_MULT
         sl_pct = -abs((sl - price) / price * 100)
 
-        # ── Hard cap SL at -2.0% ─────────────────────────
-        _MAX_SL_PCT = -2.0
+        # ── Hard floor SL (wider than longs — short squeezes are violent) ─────
+        _MAX_SL_PCT = float(get_settings().short_min_stop_loss_pct)
         if sl_pct < _MAX_SL_PCT:
             old_sl_pct = sl_pct
             sl_pct = _MAX_SL_PCT

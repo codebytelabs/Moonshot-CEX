@@ -93,10 +93,8 @@ SETUP_SIZE_MULT: dict[str, float] = {
     "bb_mean_reversion": 0.5,
     # v9.0: Legacy 'momentum' removed from allowlist (bigbrother.py).
     # 27-trade sample: PF=0.73, net -$2.06. No longer eligible for entries.
-    # v7.8.2c: vwap_momentum_breakout — only setup with positive expectancy.
-    # 2W/1L, +$47.48, PF=2.62, 66.7% WR. Modest boost (1.15x) given small
-    # sample; CHIRON can promote higher once sample grows. Clamp is 1.25x.
-    "vwap_momentum_breakout": 1.15,
+    # v9.26: Promoted sideways VWAP only — half-size until edge proves out.
+    "vwap_momentum_breakout": 0.65,
 }
 
 # ── v7.8.1: Per-setup circuit breaker ─────────────────────────────────────────
@@ -117,6 +115,8 @@ SETUP_CIRCUIT_BREAKERS: dict[str, dict] = {
     # v9.0: Legacy 'momentum' removed from allowlist (bigbrother.py).
     # 27-trade sample: PF=0.73, net -$2.06. No longer eligible for entries.
     # "momentum": {"window": 5, "max_wr": 0.20, "pause_minutes": 120},
+    # v9.26: Sideways-promoted VWAP — pause on losing streak.
+    "vwap_momentum_breakout": {"window": 5, "max_wr": 0.20, "pause_minutes": 120},
 }
 
 TOP_100_BLUE_CHIPS = frozenset({
@@ -156,8 +156,25 @@ class RiskManager:
         max_daily_trades: int = 999,
         rolling_wr_window: int = 10,
         rolling_wr_floor: float = 0.30,
+        correlation_guard_max_alts_bull: int = 4,
+        correlation_guard_max_alts_sideways: int = 4,
+        correlation_guard_max_alts_bear: int = 2,
+        correlation_guard_max_alts_choppy: int = 1,
+        correlation_guard_bull_hot_breadth_pct: float = 50.0,
+        correlation_guard_max_alts_bull_hot: int = 5,
+        correlation_guard_weak_breadth_pct: float = 15.0,
+        correlation_guard_max_alts_weak_breadth: int = 2,
+        max_entries_per_cycle: int = 3,
     ):
         self.max_positions = max_positions
+        self.correlation_guard_max_alts_bull = correlation_guard_max_alts_bull
+        self.correlation_guard_max_alts_sideways = correlation_guard_max_alts_sideways
+        self.correlation_guard_max_alts_bear = correlation_guard_max_alts_bear
+        self.correlation_guard_max_alts_choppy = correlation_guard_max_alts_choppy
+        self.correlation_guard_bull_hot_breadth_pct = correlation_guard_bull_hot_breadth_pct
+        self.correlation_guard_max_alts_bull_hot = correlation_guard_max_alts_bull_hot
+        self.correlation_guard_weak_breadth_pct = correlation_guard_weak_breadth_pct
+        self.correlation_guard_max_alts_weak_breadth = correlation_guard_max_alts_weak_breadth
         self.max_portfolio_exposure_pct = max_portfolio_exposure_pct
         self.max_single_exposure_pct = max_single_exposure_pct
         self.max_risk_per_trade_pct = max_risk_per_trade_pct
@@ -190,7 +207,7 @@ class RiskManager:
             0  # consecutive cycles blocked by drawdown_halt
         )
         self._entries_this_cycle: int = 0  # reset each cycle
-        self._max_entries_per_cycle: int = 2  # cap scatter-shot entries
+        self._max_entries_per_cycle: int = max(1, int(max_entries_per_cycle))
 
         # Account tier — re-computed whenever detect_account_tier() is called
         # Defaults match the medium-tier row of ACCOUNT_TIER_THRESHOLDS so that
@@ -293,6 +310,33 @@ class RiskManager:
                 return tier
         return self._account_tier
 
+    def correlation_max_alts(
+        self,
+        regime: str,
+        eff_max_positions: int,
+        breadth_pct_up5: Optional[float] = None,
+    ) -> int:
+        """Max concurrent non-BTC alt positions before correlation guard blocks."""
+        caps = {
+            "bull": self.correlation_guard_max_alts_bull,
+            "sideways": self.correlation_guard_max_alts_sideways,
+            "bear": self.correlation_guard_max_alts_bear,
+            "choppy": self.correlation_guard_max_alts_choppy,
+        }
+        base = caps.get(regime, 2)
+        if (
+            breadth_pct_up5 is not None
+            and breadth_pct_up5 < self.correlation_guard_weak_breadth_pct
+        ):
+            base = min(base, self.correlation_guard_max_alts_weak_breadth)
+        if (
+            regime == "bull"
+            and breadth_pct_up5 is not None
+            and breadth_pct_up5 >= self.correlation_guard_bull_hot_breadth_pct
+        ):
+            base = max(base, self.correlation_guard_max_alts_bull_hot)
+        return min(base, max(1, eff_max_positions))
+
     def can_open_position(
         self,
         current_equity: float,
@@ -303,6 +347,8 @@ class RiskManager:
         regime_max_positions: Optional[int] = None,
         regime_max_exposure_pct: Optional[float] = None,
         setup_type: Optional[str] = None,
+        regime: str = "sideways",
+        breadth_pct_up5: Optional[float] = None,
     ) -> tuple[bool, str]:
         """
         Check all risk gates. Returns (allowed: bool, reason: str).
@@ -382,11 +428,18 @@ class RiskManager:
                 if total_loss_pct <= -5.0:
                     return False, f"symbol_daily_loss_limit({total_loss_pct:.1f}%)"
 
-        # v9.5 Correlation guard
-        if symbol and symbol != "BTC/USDT":
-            alt_count = sum(1 for s in (open_symbols or set()) if s != "BTC/USDT")
-            if alt_count >= 2:
-                return False, f"correlation_guard({alt_count}_alts_open)"
+        # v9.10: Regime-aware correlation guard (v9.5 hardcoded 2 — starved bull tape).
+        if symbol and "BTC" not in symbol.split("/")[0].split(":")[0]:
+            alt_count = sum(
+                1
+                for s in (open_symbols or set())
+                if "BTC" not in s.split("/")[0].split(":")[0]
+            )
+            max_alts = self.correlation_max_alts(
+                regime, eff_max_positions, breadth_pct_up5=breadth_pct_up5
+            )
+            if alt_count >= max_alts:
+                return False, f"correlation_guard({alt_count}_alts_open>={max_alts})"
 
         if open_count >= eff_max_positions:
             return False, f"max_positions reached ({open_count}/{eff_max_positions})"
@@ -694,7 +747,7 @@ class RiskManager:
         self._entries_this_cycle = 0
 
     def can_enter_this_cycle(self) -> tuple[bool, str]:
-        """Check if more entries are allowed this cycle. Max 2 per cycle prevents scatter-shot."""
+        """Check if more entries are allowed this cycle (env MAX_ENTRIES_PER_CYCLE)."""
         if self._entries_this_cycle >= self._max_entries_per_cycle:
             return (
                 False,

@@ -1,0 +1,28 @@
+[Unit]
+Description=MoonShotCEX-YOLO Satellite (PAPER ONLY — weekly basket logging)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/root/moonshot-cex
+Environment=PYTHONPATH=/root/moonshot-cex
+EnvironmentFile=-/root/moonshot-cex/.env
+# Path-forward: YOLO is paper satellite until promotion gates pass. Never live.
+Environment=YOLO_PAPER=1
+Environment=YOLO_LIVE=0
+Environment=YOLO_ROCKET=0
+Environment=YOLO_BINANCE_ONLY=1
+Environment=YOLO_ALPHA=1
+Environment=YOLO_ALPHA_TRADE=0
+Environment=YOLO_COMPOSITE_MIN=55
+Environment=YOLO_LOOP_HOURS=168
+Environment=YOLO_MAX_CANDIDATES=25
+Environment=YOLO_ENRICH_LIMIT=8
+Environment=YOLO_DB=/root/moonshot-cex/data/yolo/yolo_paper.db
+Environment=DEX_LIVE=0
+ExecStart=/root/moonshot-cex/.venv/bin/python -m yolo maintain
+Restart=always
+RestartSec=60
+
+[Install]
+WantedBy=multi-user.target

@@ -19,6 +19,11 @@ from .config import Settings as _PMSettings
 _pm_cfg = _PMSettings()
 
 
+def _estimate_exit_fee_usd(notional: float) -> float:
+    """Taker fee fallback when exchange fill omits fee (0.05% per side)."""
+    return abs(notional) * 0.0005
+
+
 class Position:
     """Represents a single open trade."""
 
@@ -36,6 +41,7 @@ class Position:
         entry_fill: dict = None,
         side: str = "long",
         leverage: int = 1,
+        ta_score: float = 0.0,
     ):
         self.id = str(uuid.uuid4())[:8]
         self.symbol = symbol
@@ -47,6 +53,7 @@ class Position:
         self.take_profit_2 = take_profit_2
         self.setup_type = setup_type
         self.decision = decision or {}
+        self.ta_score = float(ta_score or 0.0)
         self.entry_fill = entry_fill or {}
         self.side = side
         self.leverage = leverage
@@ -146,6 +153,7 @@ class Position:
             "close_reason": self.close_reason,
             "hold_time_hours": round(self.hold_time_hours(), 2),
             "posterior": self.decision.get("posterior", 0.0),
+            "ta_score": getattr(self, "ta_score", 0.0),
             "side": self.side,
             "leverage": getattr(self, "leverage", 1),
             "margin_usd": round(getattr(self, "margin_usd", self.amount_usd), 4),
@@ -173,6 +181,20 @@ class PositionManager:
         stop_loss_pct: float = -18.0,
         momentum_recheck_interval_minutes: int = 5,
         symbol_cooldown_minutes: float = 30.0,
+        symbol_cooldown_stop_minutes: float = 45.0,
+        symbol_cooldown_stop_choppy_minutes: float = 90.0,
+        symbol_cooldown_trail_minutes: float = 15.0,
+        time_exit_early_loss_pct: float = -1.0,
+        time_exit_early_loss_hours_choppy: float = 3.0,
+        time_exit_early_loss_hours_sideways: float = 4.5,
+        early_breakeven_mfe_pct: float = 0.5,
+        early_breakeven_mfe_pct_bull: float = 1.2,
+        breakeven_r_multiple: float = 1.0,
+        breakeven_r_multiple_bull: float = 1.5,
+        bull_trail_activate_pct: float = 1.2,
+        bull_tier1_r_multiple: float = 1.5,
+        bull_tier1_exit_pct: float = 0.10,
+        tier1_r_multiple: float = 1.0,
     ):
         self.execution = execution
         self.trailing_activate_pct = trailing_activate_pct
@@ -189,6 +211,24 @@ class PositionManager:
             1, momentum_recheck_interval_minutes
         )
         self.symbol_cooldown_minutes: float = symbol_cooldown_minutes
+        self.symbol_cooldown_stop_minutes: float = symbol_cooldown_stop_minutes
+        self.symbol_cooldown_stop_choppy_minutes: float = (
+            symbol_cooldown_stop_choppy_minutes
+        )
+        self.symbol_cooldown_trail_minutes: float = symbol_cooldown_trail_minutes
+        self.time_exit_early_loss_pct = time_exit_early_loss_pct
+        self.time_exit_early_loss_hours_choppy = time_exit_early_loss_hours_choppy
+        self.time_exit_early_loss_hours_sideways = time_exit_early_loss_hours_sideways
+        self.early_breakeven_mfe_pct = early_breakeven_mfe_pct
+        self.early_breakeven_mfe_pct_bull = early_breakeven_mfe_pct_bull
+        self.breakeven_r_multiple = breakeven_r_multiple
+        self.breakeven_r_multiple_bull = breakeven_r_multiple_bull
+        self.bull_trail_activate_pct = bull_trail_activate_pct
+        self.bull_tier1_r_multiple = bull_tier1_r_multiple
+        self.bull_tier1_exit_pct = bull_tier1_exit_pct
+        self.tier1_r_multiple = tier1_r_multiple
+        self._active_regime: str = "sideways"
+        self._breadth_pct_up5: float = 0.0
 
         self._positions: dict[str, Position] = {}
         self._positions_being_exited: set[str] = set()
@@ -318,7 +358,12 @@ class PositionManager:
 
         try:
             since_ms = int((pos.opened_at - 60) * 1000) if pos.opened_at else None
-            fills = await fc.fetch_my_trades(pos.symbol, since=since_ms, limit=50)
+            _fill_limit = int(
+                getattr(self.config, "force_ghost_fill_limit", 200) or 200
+            )
+            fills = await fc.fetch_my_trades(
+                pos.symbol, since=since_ms, limit=_fill_limit
+            )
             close_side = "sell" if pos.side == "long" else "buy"
             close_qty = 0.0
             close_cost = 0.0
@@ -356,6 +401,69 @@ class PositionManager:
             return True
         del self._symbol_cooldowns[symbol]
         return False
+
+    def _stop_loss_cooldown_minutes(self, regime: Optional[str] = None) -> float:
+        """Cooldown after stop-loss-family exits; longer in choppy tape."""
+        reg = (regime or self._active_regime or "sideways").lower()
+        if reg == "choppy":
+            return self.symbol_cooldown_stop_choppy_minutes
+        return self.symbol_cooldown_stop_minutes
+
+    def _resolve_cooldown_minutes(
+        self, pos: Position, reason: str, pnl_pct: float
+    ) -> float:
+        """Tiered cooldown by exit reason; RS continuation bull hot-tape override."""
+        from src.config import get_settings
+
+        r = reason.lower()
+        cfg = get_settings()
+
+        if (
+            pos.setup_type == "rs_continuation"
+            and self._active_regime == "bull"
+            and self._breadth_pct_up5 >= float(cfg.rs_continuation_bull_cooldown_breadth_pct)
+        ):
+            full_sl = float(cfg.rs_continuation_min_stop_loss_pct)
+            max_soft_loss = float(cfg.rs_continuation_bull_cooldown_max_loss_pct)
+            is_full_stop = any(
+                x in r for x in ("stop_loss", "rs_sl", "regime_shift", "emergency")
+            ) and pnl_pct <= full_sl + 0.15
+            if not is_full_stop and (
+                "breakeven" in r
+                or (max_soft_loss < pnl_pct <= 0)
+                or any(
+                    x in r
+                    for x in (
+                        "no_traction",
+                        "time_exit",
+                        "faded",
+                        "died",
+                        "stall",
+                        "thesis",
+                        "rs_time",
+                        "trailing",
+                        "rs_trail",
+                    )
+                )
+            ):
+                return float(cfg.rs_continuation_bull_cooldown_minutes)
+
+        if "btc_crash_sweep" in r:
+            return self.symbol_cooldown_minutes * 3.0
+        if "breakeven_stop" in r:
+            return max(8.0, self.symbol_cooldown_minutes * 0.33)
+        if any(x in r for x in ("stop_loss", "regime_shift", "emergency", "rs_sl")):
+            return self._stop_loss_cooldown_minutes()
+        if any(x in r for x in ("no_traction", "time_exit", "rs_time")):
+            return self.symbol_cooldown_minutes
+        if any(x in r for x in ("faded", "died", "stall", "thesis")):
+            return self.symbol_cooldown_minutes * 0.67
+        if "trailing" in r or "rs_trail" in r:
+            # v9.28: shorter trail-win cooldown so leaders can re-enter
+            return float(self.symbol_cooldown_trail_minutes)
+        if any(x in r for x in ("tp", "take_profit", "tier1", "tier2")):
+            return max(5.0, min(self.symbol_cooldown_trail_minutes, self.symbol_cooldown_minutes * 0.2))
+        return self.symbol_cooldown_minutes
 
     def is_symbol_churning(
         self, symbol: str, window_hours: float = 4.0, max_entries: int = 3
@@ -475,6 +583,10 @@ class PositionManager:
             # too-tight stops in low-vol chop, which produces -0.7% SLs that get
             # killed by normal noise. This widens the exchange SL to the floor too.
             _min_sl_pct = float(getattr(_pm_cfg, "min_strategy_stop_loss_pct", -2.0))
+            if setup.get("setup_type") == "rs_continuation":
+                _min_sl_pct = float(
+                    getattr(_pm_cfg, "rs_continuation_min_stop_loss_pct", -2.5)
+                )
             if _min_sl_pct < 0 and price > 0:
                 _min_dist = price * abs(_min_sl_pct) / 100.0
                 if direction == "long":
@@ -541,6 +653,7 @@ class PositionManager:
                 entry_fill=fill,
                 side=direction,
                 leverage=actual_leverage,
+                ta_score=float(setup.get("ta_score", setup.get("score", 0)) or 0),
             )
             # Propagate strategy-specific exit params so _tick_position uses them
             _strat_exit = setup.get("strategy_exit_params", {})
@@ -627,6 +740,9 @@ class PositionManager:
 
     async def update_all(self, regime_params: Optional[dict] = None) -> list[dict]:
         """Tick all open positions — check exits and manage trailing stops."""
+        if regime_params:
+            self._active_regime = str(regime_params.get("regime", "sideways"))
+            self._breadth_pct_up5 = float(regime_params.get("breadth_pct_up5") or 0.0)
         exits = []
         for pos_id, pos in list(self._positions.items()):
             if pos.status != "open":
@@ -853,6 +969,9 @@ class PositionManager:
             if regime_params
             else self.trailing_activate_pct
         )
+        # v9.28: Bull activates trail earlier so winners can run into trail harvest.
+        if (self._active_regime or "").lower() == "bull":
+            trail_activate = min(float(trail_activate), float(self.bull_trail_activate_pct))
         trail_dist = (
             regime_params.get("trailing_distance_pct", self.trailing_distance_pct)
             if regime_params
@@ -873,6 +992,10 @@ class PositionManager:
                 # configured minimum. Strategies that derive SL from ATR can
                 # produce ridiculously tight stops in low-vol chop.
                 _min_floor = float(getattr(_pm_cfg, "min_strategy_stop_loss_pct", -2.0))
+                if pos.setup_type == "rs_continuation":
+                    _min_floor = float(
+                        getattr(_pm_cfg, "rs_continuation_min_stop_loss_pct", -2.5)
+                    )
                 if _s_sl > _min_floor:  # e.g. -0.79 > -2.0 → too tight
                     if not getattr(pos, "_sl_floored_logged", False):
                         logger.info(
@@ -898,38 +1021,46 @@ class PositionManager:
         pnl_pct = pos.current_pnl_pct(current_price)
         r_multiple = pos.current_r_multiple(current_price)
 
-        # ── Early Breakeven Ratchet (+0.5% MFE) ─────────────────────────────
-        # v9.6: Lowered 0.8→0.5% — live data: 56% of losses were faded winners
-        # peaking +0.2–0.5% before reversing; 0.8% threshold missed most of them.
+        # ── Early Breakeven Ratchet ──────────────────────────────────────────
+        # v9.28: Delay early BE on bull so runners can reach trail (was 0.5% MFE).
+        _be_mfe_need = (
+            self.early_breakeven_mfe_pct_bull
+            if (self._active_regime or "").lower() == "bull"
+            else self.early_breakeven_mfe_pct
+        )
         if pos.side == "long" and pos.highest_price > pos.entry_price:
             _mfe_pct = 100.0 * (pos.highest_price - pos.entry_price) / pos.entry_price
-            if _mfe_pct >= 0.5:
+            if _mfe_pct >= _be_mfe_need:
                 _be_stop = pos.entry_price * 1.005
                 _safe_gap = 1.001  # new SL must be >0.1% below current price
                 if _be_stop > pos.stop_loss and current_price > _be_stop * _safe_gap:
                     logger.info(
-                        f"[PM] Early BE ratchet {pos.symbol} (+{_mfe_pct:.2f}% MFE)"
+                        f"[PM] Early BE ratchet {pos.symbol} (+{_mfe_pct:.2f}% MFE "
+                        f"need>={_be_mfe_need:.1f}% regime={self._active_regime})"
                     )
                     pos.stop_loss = _be_stop
                     await self._update_exchange_sl(pos, pos.stop_loss)
         elif pos.side == "short" and pos.lowest_price < pos.entry_price:
             _mfe_pct = 100.0 * (pos.entry_price - pos.lowest_price) / pos.entry_price
-            if _mfe_pct >= 0.5:
+            if _mfe_pct >= _be_mfe_need:
                 _be_stop = pos.entry_price * 0.995
                 _safe_gap = 0.999  # new SL must be >0.1% above current price
                 if _be_stop < pos.stop_loss and pos.stop_loss > 0 and current_price < _be_stop * _safe_gap:
                     logger.info(
-                        f"[PM] Early BE ratchet {pos.symbol} (+{_mfe_pct:.2f}% MFE)"
+                        f"[PM] Early BE ratchet {pos.symbol} (+{_mfe_pct:.2f}% MFE "
+                        f"need>={_be_mfe_need:.1f}% regime={self._active_regime})"
                     )
                     pos.stop_loss = _be_stop
                     await self._update_exchange_sl(pos, pos.stop_loss)
 
         # ── Breakeven Ratchet ────────────────────────────────────────────────
-        # v7.7: Tightened from +1.5R to +1.0R. At SL=-3%, +1.0R = +3% profit.
-        # Moving SL to breakeven at this level prevents profitable trades from
-        # decaying to full -3% losers on normal pullbacks. Historical data showed
-        # 67 of 208 losers had peaked above +1R before reversing.
-        if r_multiple >= 1.0:
+        # v9.28: Bull waits for higher R before BE so trail can harvest.
+        _be_r_need = (
+            self.breakeven_r_multiple_bull
+            if (self._active_regime or "").lower() == "bull"
+            else self.breakeven_r_multiple
+        )
+        if r_multiple >= _be_r_need:
             if pos.side == "long":
                 be_stop = pos.entry_price * 1.002
                 if be_stop > pos.stop_loss:
@@ -1004,14 +1135,28 @@ class PositionManager:
             or (pos.side == "short" and pos.stop_loss > 0 and pos.stop_loss < pos.entry_price)
         )
         if pos.tier2_done:
-            # Phase 4 (post-tier2): ultra-tight trail at 15% of configured distance.
-            # 50% of the position has been banked — chase the remaining runner hard.
-            _effective_trail_dist = trail_dist * 0.15
+            # Phase 4 (post-tier2): configurable tighten (was hardcoded 0.15).
+            _effective_trail_dist = trail_dist * _pm_cfg.tier2_trail_tighten_mult
             _trail_active = True
         elif _stop_above_entry:
             # Phase 2: tight trail — distance shrinks to 30% of configured value
             _effective_trail_dist = trail_dist * 0.30
-            _trail_active = True
+            _mfe_price = pos.highest_price if pos.side == "long" else pos.lowest_price
+            _mfe_for_trail = pos.current_pnl_pct(_mfe_price)
+            if _pm_cfg.phase2_trail_require_activate:
+                _trail_active = _mfe_for_trail >= trail_activate
+                if (
+                    not _trail_active
+                    and _mfe_for_trail >= 0.5
+                    and not getattr(pos, "_phase2_gated_logged", False)
+                ):
+                    logger.info(
+                        f"[PM] PHASE2 TRAIL GATED {pos.symbol}: "
+                        f"MFE={_mfe_for_trail:.2f}% < activate={trail_activate:.2f}%"
+                    )
+                    pos._phase2_gated_logged = True
+            else:
+                _trail_active = True
         else:
             # Phase 1: wide trail — only activates after trail_activate threshold
             _effective_trail_dist = trail_dist
@@ -1108,20 +1253,20 @@ class PositionManager:
         # Stop-loss + trailing-stop still always apply, so winners are never
         # left fully unprotected.
         _profit_lock_threshold = 1.0  # pct
-        # v9.3 C2: raised from -0.3% (normal ATR noise) to -1.0% (genuine failure).
-        # 12 trades fired at -0.3% with 0% WR — killed before recovery. At -1.0%
-        # a trade is genuinely stalled; the extra time (1.5× vs 1.0×) lets momentum
-        # develop. SL at -2% still backstops true losers.
-        _early_loss_threshold = -1.0  # pct — v9.3 C2 (was -0.3%)
-        _early_loss_multiplier = 2.0  # v10: fire at 2.0× base time (was 1.5×). Give early losses the same patience as flat trades.
+        _early_loss_threshold = self.time_exit_early_loss_pct
+        _regime = str(regime_params.get("regime", self._active_regime) if regime_params else self._active_regime)
+        if _regime == "choppy":
+            _early_loss_hold_h = self.time_exit_early_loss_hours_choppy
+        elif _regime == "sideways":
+            _early_loss_hold_h = self.time_exit_early_loss_hours_sideways
+        else:
+            _early_loss_hold_h = effective_time_exit_hours * 2.0
         _hard_cap_multiplier = 4.0
-        if (
-            pnl_pct < _early_loss_threshold
-            and hold_h >= effective_time_exit_hours * _early_loss_multiplier
-        ):
+        if pnl_pct < _early_loss_threshold and hold_h >= _early_loss_hold_h:
             logger.info(
                 f"[PM] {symbol} time_exit_early_loss: "
-                f"hold={hold_h:.1f}h pnl={pnl_pct:+.2f}% < {_early_loss_threshold:+.2f}%"
+                f"hold={hold_h:.1f}h pnl={pnl_pct:+.2f}% < {_early_loss_threshold:+.2f}% "
+                f"(regime={_regime}, threshold={_early_loss_hold_h:.1f}h)"
             )
             return await self._execute_exit(
                 pos, current_price, "time_exit_early_loss", pos.amount
@@ -1150,24 +1295,36 @@ class PositionManager:
             pos.side == "short" and current_price <= pos.take_profit_1
         )
         if not pos.tier1_done and _tp1_hit:
-            tier1_amount = pos.amount * self.tier1_exit_pct
+            # v9.28: Smaller bull tier1 clip — leave more for trail.
+            _t1_pct = (
+                self.bull_tier1_exit_pct
+                if (self._active_regime or "").lower() == "bull"
+                else self.tier1_exit_pct
+            )
+            tier1_amount = pos.amount * _t1_pct
             result = await self._execute_partial_exit(
                 pos, current_price, "tier1", tier1_amount
             )
             pos.tier1_done = True
-            # Phase 3: after tier1 partial exit, tighten trail to 15% of base distance.
-            # Phase 2 is already at 30% — this squeezes even tighter on the remaining runner.
-            _t1_tighter_dist = trail_dist * 0.15
+            _t1_tighter_dist = trail_dist * _pm_cfg.tier1_trail_tighten_mult
             if pos.side == "short":
-                _t1_trail = pos.lowest_price * (1 + _t1_tighter_dist / 100.0)
+                _pct_dist = pos.lowest_price * (_t1_tighter_dist / 100.0)
+                _trail_dist_amt = max(trail_price_dist, _pct_dist)
+                _t1_trail = pos.lowest_price + _trail_dist_amt
                 if pos.trailing_stop is None or _t1_trail < pos.trailing_stop:
                     pos.trailing_stop = _t1_trail
                     await self._update_exchange_sl(pos, pos.trailing_stop)
             else:
-                _t1_trail = pos.highest_price * (1 - _t1_tighter_dist / 100.0)
+                _pct_dist = pos.highest_price * (_t1_tighter_dist / 100.0)
+                _trail_dist_amt = max(trail_price_dist, _pct_dist)
+                _t1_trail = pos.highest_price - _trail_dist_amt
                 if pos.trailing_stop is None or _t1_trail > pos.trailing_stop:
                     pos.trailing_stop = _t1_trail
                     await self._update_exchange_sl(pos, pos.trailing_stop)
+            logger.info(
+                f"[PM] TIER1 TRAIL {pos.symbol}: dist={_trail_dist_amt:.6f} "
+                f"({_t1_tighter_dist:.2f}% mult, atr={trail_price_dist:.6f})"
+            )
             if result:
                 return result
 
@@ -1197,6 +1354,25 @@ class PositionManager:
                 await self.pyramid_add(pos, current_price, add_usd)
 
         return None
+
+    @staticmethod
+    def _maybe_relabel_breakeven_stop(
+        pos: Position, reason: str, exit_price: float
+    ) -> str:
+        """Relabel stop_loss exits at/above entry as breakeven_stop for analytics."""
+        if not reason.lower().startswith("stop_loss"):
+            return reason
+        if pos.side == "long" and exit_price >= pos.entry_price:
+            logger.info(
+                f"[PM] BE RELABEL {pos.symbol}: exit≥entry → breakeven_stop"
+            )
+            return "breakeven_stop"
+        if pos.side == "short" and exit_price <= pos.entry_price:
+            logger.info(
+                f"[PM] BE RELABEL {pos.symbol}: exit≤entry → breakeven_stop"
+            )
+            return "breakeven_stop"
+        return reason
 
     async def _execute_exit(
         self, pos: Position, price: float, reason: str, amount: float
@@ -1274,8 +1450,10 @@ class PositionManager:
                         "thesis",
                     )
                 ):
-                    cooldown_m = self.symbol_cooldown_minutes * (
-                        1.5 if "stop" in r else 1.0
+                    cooldown_m = (
+                        self._stop_loss_cooldown_minutes()
+                        if "stop" in r
+                        else self.symbol_cooldown_minutes
                     )
                     cooldown_until = time.time() + cooldown_m * 60
                     self._symbol_cooldowns[pos.symbol] = cooldown_until
@@ -1295,7 +1473,21 @@ class PositionManager:
                     fill["filled_price"] - pos.entry_price
                 ) * filled_amount
             pos.realized_pnl_usd += final_tranche_pnl
-            pos.total_fees_usd += fill.get("fee_usd", 0.0)
+            _fill_fee = float(fill.get("fee_usd") or 0.0)
+            _fees_estimated = False
+            if _fill_fee <= 0:
+                _fill_fee = _estimate_exit_fee_usd(
+                    fill["filled_price"] * filled_amount
+                )
+                _fees_estimated = True
+                logger.info(
+                    f"[PM] FEE ESTIMATED {pos.symbol}: ${_fill_fee:.4f} "
+                    f"(notional≈${fill['filled_price'] * filled_amount:.2f})"
+                )
+            pos.total_fees_usd += _fill_fee
+            reason = self._maybe_relabel_breakeven_stop(
+                pos, reason, fill["filled_price"]
+            )
             pos.status = "closed"
             pos.closed_at = int(time.time())
             pos.close_reason = reason
@@ -1322,32 +1514,14 @@ class PositionManager:
             closed["pnl_usd"] = round(
                 pos.realized_pnl_usd, 4
             )  # required by server.py DB update check
+            closed["total_fees_usd"] = round(pos.total_fees_usd, 4)
+            closed["fees_estimated"] = _fees_estimated
             self._closed_history.append(closed)
             if len(self._closed_history) > 200:
                 self._closed_history = self._closed_history[-200:]
 
             # ── Tiered cooldown by exit reason ────────────────────────────────
-            # Danger exits (stop, regime sweep) → 45 min: coin is in trouble.
-            # Momentum/time failures → 20-30 min: setup failed, give it a reset.
-            # TP / trailing → 5-10 min: profitable exit, fresh signal may re-enter.
-            # momentum_faded is the only momentum exit now (full close, not scale-down).
-            r = reason.lower()
-            if "btc_crash_sweep" in r:
-                cooldown_m = (
-                    self.symbol_cooldown_minutes * 3.0
-                )  # 90 min: BTC crash — don't re-enter anything
-            elif any(x in r for x in ("stop_loss", "regime_shift", "emergency")):
-                cooldown_m = self.symbol_cooldown_minutes * 1.5  # 45 min
-            elif any(x in r for x in ("no_traction", "time_exit")):
-                cooldown_m = self.symbol_cooldown_minutes  # 30 min
-            elif any(x in r for x in ("faded", "died", "stall", "thesis")):
-                cooldown_m = self.symbol_cooldown_minutes * 0.67  # 20 min
-            elif "trailing" in r:
-                cooldown_m = max(8.0, self.symbol_cooldown_minutes * 0.33)  # 10 min
-            elif any(x in r for x in ("tp", "take_profit", "tier1", "tier2")):
-                cooldown_m = max(5.0, self.symbol_cooldown_minutes * 0.2)  # 6 min
-            else:
-                cooldown_m = self.symbol_cooldown_minutes  # 30 min default
+            cooldown_m = self._resolve_cooldown_minutes(pos, reason, pnl_pct)
             cooldown_until = time.time() + cooldown_m * 60
             self._symbol_cooldowns[pos.symbol] = cooldown_until
             logger.info(
@@ -1406,25 +1580,50 @@ class PositionManager:
                 close_fees,
                 _reconciled_from_fills,
             ) = await self._reconcile_exit_from_fills(pos, _fallback_exit_price)
+            _fees_estimated = False
             if _reconciled_from_fills:
+                if close_fees <= 0:
+                    close_fees = _estimate_exit_fee_usd(
+                        reconciled_exit_price * max(pos.amount, 0.0)
+                    )
+                    _fees_estimated = True
+                    logger.info(f"[PM] FEE ESTIMATED {pos.symbol}: ${_close_fees:.4f}")
                 pos.total_fees_usd += close_fees
                 logger.info(
                     f"[PM] Reconciled {pos.symbol}: exit≈${reconciled_exit_price:.6f} "
                     f"PnL=${reconciled_pnl:+.2f} (fees=${close_fees:.2f})"
                 )
             else:
+                _est_fee = _estimate_exit_fee_usd(
+                    reconciled_exit_price * max(pos.amount, 0.0)
+                )
+                pos.total_fees_usd += _est_fee
+                _fees_estimated = True
                 logger.info(
                     f"[PM] {pos.symbol} PnL estimated from current price "
-                    f"${_fallback_exit_price:.6f} (no matching fills): PnL=${reconciled_pnl:+.2f}"
+                    f"${_fallback_exit_price:.6f} (no matching fills): PnL=${reconciled_pnl:+.2f}; "
+                    f"FEE ESTIMATED ${_est_fee:.4f}"
                 )
 
             await self._cancel_exchange_sl(pos)
             pos.realized_pnl_usd = reconciled_pnl
+            reason = self._maybe_relabel_breakeven_stop(
+                pos, reason, reconciled_exit_price
+            )
             pos.status = "closed"
             pos.closed_at = int(time.time())
             pos.close_reason = f"{reason}_exchange_closed"
-            cooldown_until = time.time() + self.symbol_cooldown_minutes * 60
+            _stop_family = reason.lower().startswith("stop_loss") or "stop" in reason.lower()
+            cooldown_m = (
+                self._stop_loss_cooldown_minutes()
+                if _stop_family
+                else self.symbol_cooldown_minutes
+            )
+            cooldown_until = time.time() + cooldown_m * 60
             self._symbol_cooldowns[pos.symbol] = cooldown_until
+            logger.info(
+                f"[PM] Cooldown {pos.symbol} for {cooldown_m:.0f}m after {pos.close_reason}"
+            )
             closed = pos.to_dict()
             closed["exit_price"] = reconciled_exit_price
             closed["pnl_pct"] = round(
@@ -1433,6 +1632,8 @@ class PositionManager:
                 2,
             )
             closed["pnl_usd"] = round(reconciled_pnl, 4)
+            closed["total_fees_usd"] = round(pos.total_fees_usd, 4)
+            closed["fees_estimated"] = _fees_estimated
             self._closed_history.append(closed)
             if len(self._closed_history) > 200:
                 self._closed_history = self._closed_history[-200:]
@@ -1471,7 +1672,14 @@ class PositionManager:
                 # ghost trades. Truth: if no fills, we only know realized_pnl_usd
                 # from prior partial exits. Zero out the unrealized guess.
                 _is_orphan = pos.setup_type in ("synced_holding", "exchange_holding")
+                _fees_estimated = False
                 if _from_fills:
+                    if _rec_fees <= 0:
+                        _rec_fees = _estimate_exit_fee_usd(
+                            _rec_exit * max(pos.amount, 0.0)
+                        )
+                        _fees_estimated = True
+                        logger.info(f"[PM] FEE ESTIMATED {pos.symbol}: ${_rec_fees:.4f}")
                     pos.total_fees_usd += _rec_fees
                     pos.realized_pnl_usd = _rec_pnl
                     _final_pnl = _rec_pnl
@@ -1536,7 +1744,15 @@ class PositionManager:
             pos.realized_pnl_usd += partial_pnl
             pos.amount -= fill["filled_amount"]
             pos.amount_usd = pos.amount * pos.entry_price
-            pos.total_fees_usd += fill.get("fee_usd", 0.0)
+            _partial_fee = float(fill.get("fee_usd") or 0.0)
+            _fees_estimated = False
+            if _partial_fee <= 0:
+                _partial_fee = _estimate_exit_fee_usd(
+                    fill["filled_price"] * fill["filled_amount"]
+                )
+                _fees_estimated = True
+                logger.info(f"[PM] FEE ESTIMATED {pos.symbol} partial: ${_partial_fee:.4f}")
+            pos.total_fees_usd += _partial_fee
 
             logger.info(
                 f"[PM] PARTIAL EXIT {pos.symbol} ({reason}): "
@@ -1571,7 +1787,9 @@ class PositionManager:
                 "hold_time_hours": round(pos.hold_time_hours(), 4),
                 "opened_at": pos.opened_at,
                 "closed_at": int(time.time()),
-                "fee_usd": fill.get("fee_usd", 0.0),
+                "fee_usd": round(_partial_fee, 4),
+                "total_fees_usd": round(pos.total_fees_usd, 4),
+                "fees_estimated": _fees_estimated,
                 "posterior": getattr(pos, "posterior", None),
                 "ta_score": getattr(pos, "ta_score", None),
             }

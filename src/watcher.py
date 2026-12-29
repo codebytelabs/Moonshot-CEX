@@ -18,9 +18,11 @@ from typing import Optional
 from loguru import logger
 import numpy as np
 
+from .config import get_settings
 from .exchange_ccxt import ExchangeConnector
 from .redis_client import RedisClient
 from .metrics import signals_generated
+from .tradfi_filter import is_tradfi_blocked_symbol
 
 
 # ── Leveraged ETF token patterns (Gate.io + Binance) ────────────────────────
@@ -49,12 +51,14 @@ class WatcherAgent:
         exchange: ExchangeConnector,
         redis: Optional[RedisClient] = None,
         min_volume_24h_usd: float = 2_000_000.0,
+        min_volume_bull_usd: float = 5_000_000.0,
         top_n: int = 20,
         shorts_enabled: bool = True,
     ):
         self.exchange = exchange
         self.redis = redis
         self.min_volume_usd = min_volume_24h_usd
+        self.min_volume_bull_usd = min_volume_bull_usd
         self.top_n = top_n
         self.shorts_enabled = shorts_enabled
         self._scan_count = 0
@@ -103,6 +107,8 @@ class WatcherAgent:
         # ── In BEAR/CHOPPY regimes: lower volume bar & cast wider net ──────────
         bear_mode = regime in ("bear", "choppy")
         min_vol = self.min_volume_usd * 0.3 if bear_mode else self.min_volume_usd
+        if regime == "bull":
+            min_vol = max(min_vol, self.min_volume_bull_usd)
         # Spread guard: leveraged tokens have natural wider spread.
         # Bull/sideways: 1.0% allows solid mid-caps (was 0.5% — too tight, cut most tokens).
         # Bear/choppy: 1.5% for leveraged short ETFs.
@@ -131,6 +137,8 @@ class WatcherAgent:
                     continue
 
             base = symbol.replace("/USDT", "")
+            if is_tradfi_blocked_symbol(symbol):
+                continue
 
             # ── Classify: short token, long token, or regular spot ────────
             is_short_token = any(base.endswith(sfx) for sfx in SHORT_TOKEN_SUFFIXES)
@@ -438,6 +446,20 @@ class WatcherAgent:
 
         macd_hist = _compute_macd_hist(closes, 12, 26, 9)
         pct_change_24h = float(ticker.get("percentage") or 0.0)
+
+        # v9.8: rally-tape relative strength — surface actual leaders to analyzer
+        _b = self.last_breadth or {}
+        _cfg = get_settings()
+        if (
+            not for_short
+            and not inverted
+            and float(_b.get("pct_up5") or 0) >= _cfg.breadth_rally_pct_up5
+            and float(_b.get("median_24h") or 0) >= _cfg.breadth_rally_median_24h
+            and pct_change_24h > 0
+        ):
+            rs_pts = min(pct_change_24h * 0.67, 10.0)
+            score += rs_pts
+            score_breakdown["rs_rally"] = round(rs_pts, 1)
         vol_usd = candidate["vol_usd"]
         setup_type = "multi_strategy" if score > 30 else "neutral"
 

@@ -5,6 +5,723 @@ Format: **version → date → category → what changed → why**.
 
 ---
 
+## path-forward — Jul 28, 2026 — PORTFOLIO / GROWTH
+
+> **Mission:** Stop fee-burning intraday as capital allocator. Ship shadow exit recording + spot trend sleeve + paper YOLO satellite. DEX_LIVE stays 0.
+
+### What Changed
+1. **P0 Shadow close:** `signal_id` + exit/PnL/MFE/MAE on shadow records; warehouse forward-mark script; `src/research/promotion_gates.py` (entry-time only)
+2. **P1 Trend sleeve:** `trend_core` long|cash + `portfolio.trend_sleeve` weekly equal-weight ≤5 majors, spot, `TREND_LIVE=0` default; `deploy/moonshot-trend.service`
+3. **P2 YOLO paper:** systemd forced `YOLO_LIVE=0` / `YOLO_PAPER=1` / `YOLO_ROCKET=0`
+4. **Demote intraday:** regime_engine note + `risk_off.cash_dial` stub
+
+### Still locked
+DEX live, live shorts, leverage, meme DEX buys, new v9.x confluence packs.
+
+---
+
+## v9.28 — Jul 9, 2026 — MONEY-PRINTER ROCKET
+
+> **Mission:** Stop dying as a high-WR / low-payoff sloth. Concurrent pullbacks on green tape + let winners trail. Do **not** reopen VWAP/momentum/shorts bleed.
+
+### Evidence
+- Go-live: 73% WR but avg win $0.71 vs avg loss $1.81
+- Pullback +$29; trail exits +$69; VWAP/momentum negative PF
+- VM5: 17 opens, green-tape ON, then BE/tier clips + 45m cooldown starved re-entry
+- Reddit/futures consensus: trail winners, don't fee-scalp yourself to death
+
+### What Changed
+1. **Concurrency:** `MAX_ENTRIES_PER_CYCLE=3`, sideways correlation cap 4, legacy slots 3
+2. **Green-tape size waive:** skip stacked BTC/posterior/choppy half-size on rocket tape
+3. **Exit harvest:** bull early-BE at 1.2% MFE (was 0.5%), BE at 1.5R (was 1.0R), earlier trail activate, smaller bull tier1 (10%)
+4. **Cooldown:** trail-win cooldown 15m (was ~10–30m derived)
+5. **Mean-rev pilot:** `bb_mean_reversion,mean_reversion` on live allowlist (still choppy-pause bypass eligible)
+
+### Knobs
+| Env | Default |
+|-----|---------|
+| `MAX_ENTRIES_PER_CYCLE` | `3` |
+| `CORRELATION_GUARD_MAX_ALTS_SIDEWAYS` | `4` |
+| `LIVE_ALLOWED_LEGACY_SLOTS` | `3` |
+| `GREEN_TAPE_WAIVE_HALF_STACKS` | `true` |
+| `SYMBOL_COOLDOWN_TRAIL_MINUTES` | `15` |
+| `EARLY_BREAKEVEN_MFE_PCT_BULL` | `1.2` |
+| `BREAKEVEN_R_MULTIPLE_BULL` | `1.5` |
+| `BULL_TRAIL_ACTIVATE_PCT` | `1.2` |
+| `BULL_TIER1_EXIT_PCT` | `0.10` |
+| `LIVE_ALLOWED_SETUP_TYPES` | `pullback,ema_ribbon_pullback,bb_mean_reversion,mean_reversion` |
+
+### Still locked
+VWAP/momentum/RS/breakout live (except 1 sideways VWAP slot), live shorts off.
+
+---
+
+## v9.27 — Jul 3, 2026 — ROCKET UNBLOCK (FILTER SURGERY)
+
+> **Mission:** Bot found signals but serial gates killed every entry. Unblock participation on green tape without reopening VWAP bleed.
+
+### What Changed
+1. **FAST-TRACK → `pullback`:** FAST-TRACK approvals no longer classified as `momentum` (shadow-dropped → `merged=0`). Relabel neutral+momentum fast-track paths to `pullback`.
+2. **Rocket confluence soften:** Bull + breadth ≥15% + confluence ≥65 → macro veto becomes **half-size** instead of hard block (fixes YGG-class kills).
+3. **Restart setup CB reset:** Clear `_setup_pause_until` on recovery seed — historical VWAP losses no longer pause live VWAP for 120min after every restart.
+4. **Rocket min notional:** Green tape min entry $25 (was $30); margin floor applies on rocket even after half-size de-risk.
+5. **Hotfix:** `_breadth` UnboundLocalError crashed every cycle after ranking — entries never reached execution for ~3h.
+
+### Knobs
+| Env | Default |
+|-----|---------|
+| `GREEN_TAPE_CONFLUENCE_HALF_MIN` | `65` |
+| `GREEN_TAPE_ROCKET_MIN_NOTIONAL` | `25` |
+
+### Log lines
+- `[Swarm] SYMBOL v9.27 rocket macro half-size: confluence=74 breadth=23.4%`
+- FAST-TRACK log unchanged; downstream `setup_type=pullback` in merge
+
+---
+
+## v9.26 — Jul 3, 2026 — MULTI-EDGE ROCKET (SIDEWAYS VWAP)
+
+> **Mission:** Bot idle in sideways chop because only pullbacks are live-eligible. Promote one VWAP momentum breakout slot in sideways regime with half-size and circuit breaker — without reopening bull VWAP bleed or other bad families.
+
+### What Changed
+1. **Sideways VWAP promotion:** When `LIVE_SIDEWAYS_VWAP_PROMOTED=true` and regime is `sideways`, `vwap_momentum_breakout` bypasses live-playbook block (still blocked in bull/bear/choppy).
+2. **Slot cap:** Max `LIVE_SIDEWAYS_VWAP_MAX_SLOTS` (default 1) promoted VWAP per merge cycle in sideways.
+3. **Half-size + circuit breaker:** `SETUP_SIZE_MULT` for VWAP lowered to 0.65; 5-trade window WR ≤ 20% pauses VWAP for 120 min.
+4. **Regime-aware gates:** `is_live_playbook_blocked()` and `filter_shadow_blocked_from_queue()` accept optional `regime` param; merge + swarm pass current regime.
+
+### Knobs
+| Env | Default |
+|-----|---------|
+| `LIVE_SIDEWAYS_VWAP_PROMOTED` | `true` |
+| `LIVE_SIDEWAYS_VWAP_MAX_SLOTS` | `1` |
+
+### Log lines
+- `[Cycle N] merge sideways_vwap_slot_capped: SYMBOL (max slots=1)`
+- `[Swarm] SYMBOL skipped: bad_family_shadow_only setup=vwap_momentum_breakout` *(bull regime — unchanged)*
+
+---
+
+## v9.25 — Jul 3, 2026 — SAFER ROCKET (GREEN TAPE + DIRECTIONAL FUNDING)
+
+> **Mission:** Bot flat on green days because pullback #1 ranked but killed by `abs(funding)` gate + VWAP shadow signals ate queue slots. Fix participation without reopening VWAP bleed.
+
+### What Changed
+1. **Directional funding gate:** Longs blocked only when **paying** positive funding. Negative funding (longs receive) no longer blocked — fixes LA/USDT-style false kills.
+2. **Green-tape rocket merge:** Bull + breadth ≥ 15% → legacy pullbacks merge **first**, up to 4 slots (`GREEN_TAPE_LEGACY_SLOTS`).
+3. **Shadow queue drop:** Blocked families (VWAP/momentum/RS) removed from merge queue before sizing — no more cycle waste on dead signals.
+4. **Post-merge belt:** `filter_shadow_blocked_from_queue()` second pass before swarm sizing.
+
+### Knobs
+| Env | Default |
+|-----|---------|
+| `GREEN_TAPE_ROCKET_ENABLED` | `true` |
+| `GREEN_TAPE_MIN_BREADTH_PCT` | `15` |
+| `GREEN_TAPE_LEGACY_SLOTS` | `4` |
+| `LIVE_PLAYBOOK_DROP_SHADOW_FROM_QUEUE` | `true` |
+
+### Log lines
+- `[Cycle N] v9.25 GREEN-TAPE ROCKET: breadth=35.0% legacy-first merge legacy_slots=3`
+- `[Cycle N] v9.25 dropped 2 shadow-blocked signal(s) from queue`
+- `[Swarm] LA/USDT SKIPPED: funding APR=... adverse for long` *(only when longs pay funding)*
+
+---
+
+## v9.24 — Jul 2, 2026 — PULLBACK ROCKET (MERGE GUARD + RESTART PNL BACKFILL)
+
+> **Mission:** Fix merge priority stealing pullback slots from blocked VWAP families; backfill real exchange PnL for `closed_on_restart` positions so wallet-vs-DB gap closes.
+
+### What Changed
+1. **Merge guard (P0-1):** When `live_bad_family_shadow_only` and a blocked family (e.g. `vwap_momentum_breakout`) would win the regime merge slot but the same symbol has an allowed pullback candidate this cycle, defer the blocked signal so the allowed setup can enter live.
+2. **Restart PnL backfill (P0-2):** On restart cleanup, query Binance `REALIZED_PNL` for the symbol/window; if exactly one match, route through `_handle_position_exit()` instead of silent `closed_on_restart` with zero PnL.
+3. **Legacy slot cap (P1):** `LIVE_ALLOWED_LEGACY_SLOTS=2` — reserved for telemetry-driven slot starvation fixes; no-op at default.
+
+### Knobs
+| Env | Default |
+|-----|---------|
+| `LIVE_PLAYBOOK_MERGE_GUARD_ENABLED` | `true` |
+| `RESTART_PNL_BACKFILL_ENABLED` | `true` |
+| `LIVE_ALLOWED_LEGACY_SLOTS` | `2` |
+
+### Log lines
+- `[Merge] SYMBOL merge_deferred_for_allowed_alt blocked=vwap_momentum_breakout allowed=pullback`
+- `[Recovery] SYMBOL restart-PnL backfilled exit=$-1.23 (closed_on_restart_reconciled)`
+- `[Swarm] SYMBOL skipped: bad_family_shadow_only setup=vwap_momentum_breakout (live playbook reset)` *(unchanged from v9.23)*
+
+---
+
+## v9.23 — Jun 28, 2026 — ROCKET RECOVERY (LIVE PLAYBOOK + SIZING FIX)
+
+> **Mission:** Stop live bleed from unproven families; fix sizing-order bug where late half-size flags never reduced notional.
+
+### What Changed
+1. **Sizing-order fix:** `apply_deferred_size_adjustments()` runs after all flag-setting gates (posterior veto, choppy pause bypass, confluence half, sideways VWAP half, swarm, BTC scale, volatile+choppy). Single log line with combined multiplier.
+2. **Live playbook reset:** Only **pullback** and **ema_ribbon_pullback** enter live. Bad families (`vwap_momentum_breakout`, `momentum`, `rs_continuation`, `breakout`, etc.) shadow-only — log `bad_family_shadow_only`, no live orders.
+3. **Mean-rev naming:** `is_mean_rev_setup` now includes `bb_mean_reversion` (still not live unless allowlisted).
+4. **Shorts:** Unchanged — `SHORTS_LIVE_ENABLED=false`.
+
+### Knobs
+| Env | Default |
+|-----|---------|
+| `LIVE_ALLOWED_SETUP_TYPES` | `pullback,ema_ribbon_pullback` |
+| `LIVE_BLOCKED_SETUP_TYPES` | `vwap_momentum_breakout,momentum,rs_continuation,breakout,breakout_orb,consolidation_breakout` |
+| `LIVE_BAD_FAMILY_SHADOW_ONLY` | `true` |
+
+### Log lines
+- `[Sizing] SYMBOL deferred multipliers: combined=0.50 (posterior_veto_half=0.50) base=$100.00 adj=$50.00`
+- `[Swarm] SYMBOL skipped: bad_family_shadow_only setup=vwap_momentum_breakout (live playbook reset)`
+
+---
+
+## v9.22 — Jun 22, 2026 — SETUP-AWARE CHOPPY PAUSE
+
+> **Mission:** Catch leader-led reversals without reopening VWAP bleed. Forensics: pullback +$19.86 in choppy (n=4); vwap_momentum_breakout −$18.77 in choppy (n=101). Blanket pause blocked both.
+
+### What Changed
+- **Setup-aware pause bypass:** When `pct_up5` &lt; pause threshold, **pullback** and **mean_reversion / bb_mean_rev** may still enter.
+- **Chase paths stay blocked:** VWAP, momentum, breakout, RS continuation still skip on weak breadth.
+- **Half-size on bypass:** `CHOPPY_PAUSE_BYPASS_HALF_SIZE=true` — ~$30 notional vs ~$60 on full tape.
+- **Double protection unchanged:** `CHOPPY_BLOCK_VWAP_LONG` + effective choppy still block VWAP in weak tape.
+
+### Knobs
+| Env | Default |
+|-----|---------|
+| `CHOPPY_PAUSE_BYPASS_ENABLED` | `true` |
+| `CHOPPY_PAUSE_BYPASS_HALF_SIZE` | `true` |
+
+### Log lines
+- `choppy pause bypass (pullback) breadth=8.3% half-size`
+- `CHOPPY PAUSE: ... blocking chase longs (pullback/mean-rev bypass at half-size if enabled)`
+
+---
+
+## v9.21 — Jun 22, 2026 — PROFIT PACK (CONFIG FIX + RANK SHIFT)
+
+> **Mission:** Fix VM4 config drift, promote proven pullback edge, demote bleeding VWAP chase, tighten RS continuation and weak-tape correlation cluster risk.
+
+### What Changed
+1. **Posterior veto default → `half_size`** — v9.16 intent; toxic band (0.70–0.89) enters at half notional instead of hard block in choppy.
+2. **Pullback rank boost** — `PULLBACK_RANK_MULT=2.5`, `BULL_PULLBACK_RANK_MULT=2.5` (was 1.5/2.0).
+3. **VWAP chase demote** — `VWAP_CHASE_RANK_DEMOTE_MULT=0.80` in composite rank (pullback/mean-rev win slots).
+4. **RS continuation tighten** — `MIN_PCT_24H=12`, `MIN_CONFLUENCE=75` server gate.
+5. **Weak-breadth correlation cap** — breadth &lt;15% → max 2 alts (Jun-20 correlated stop cluster fix).
+6. **TradFi expand** — AMD, GOOGL, NATGAS, CRCL added to blocklist.
+7. **Sideways VWAP half-size** — env template pins v9.16.1 knobs.
+
+### Knobs
+| Env | Default |
+|-----|---------|
+| `POSTERIOR_VETO_MODE` | `half_size` |
+| `PULLBACK_RANK_MULT` | `2.5` |
+| `BULL_PULLBACK_RANK_MULT` | `2.5` |
+| `VWAP_CHASE_RANK_DEMOTE_MULT` | `0.80` |
+| `RS_CONTINUATION_MIN_PCT_24H` | `12` |
+| `RS_CONTINUATION_MIN_CONFLUENCE` | `75` |
+| `CORRELATION_GUARD_WEAK_BREADTH_PCT` | `15` |
+| `CORRELATION_GUARD_MAX_ALTS_WEAK_BREADTH` | `2` |
+| `SIDEWAYS_VWAP_HALF_MIN_CONFLUENCE` | `75` |
+| `SIDEWAYS_VWAP_HALF_SIZE_ON_IMPROVING_TAPE` | `true` |
+
+---
+
+## v9.19 — Jun 16, 2026 — RS PROFITABILITY PACK
+
+> **Mission:** Stop TradFi ranking waste, give RS continuation room to breathe, re-enter faster on hot bull tape, and lift correlation cap when breadth >50%.
+
+### What Changed
+1. **TradFi denylist expanded** — `SNDK,NVDA,MSFT,AAPL,AMZN,META,GOOG` added; shared `src/tradfi_filter.py` filters watcher scan + RS leader scan + entry gate.
+2. **RS continuation SL widened** — floor `-2%` → `-2.5%` (`RS_CONTINUATION_MIN_STOP_LOSS_PCT`); PM respects per-setup floor.
+3. **Bull hot-tape RS cooldown** — regime=bull + breadth ≥50%: BE/small-loss RS exits cooldown 20m (full SL losers stay 45m).
+4. **Correlation guard hot bump** — bull + breadth ≥50%: alt cap bumps to 5 (`CORRELATION_GUARD_MAX_ALTS_BULL_HOT`).
+
+### Knobs
+| Env | Default |
+|-----|---------|
+| `TRADFI_SYMBOL_BLOCKLIST` | LITE,TSLA,...,SNDK,NVDA,MSFT |
+| `RS_CONTINUATION_MIN_STOP_LOSS_PCT` | `-2.5` |
+| `RS_CONTINUATION_BULL_COOLDOWN_MINUTES` | `20` |
+| `CORRELATION_GUARD_MAX_ALTS_BULL_HOT` | `5` |
+| `CORRELATION_GUARD_BULL_HOT_BREADTH_PCT` | `50` |
+
+---
+
+## v9.18 — Jun 16, 2026 — RS CONTINUATION STRATEGY
+
+> **Mission:** Capture bull-market leader momentum the pullback pipeline misses.
+
+### Research
+Pullback/VWAP entries work in transitions; they systematically miss **relative-strength leaders** already up 20–100% on the day. Watcher penalizes overextended price; analyzer blocks >5% off 1h highs. Complement: **RS continuation** (institutional "winners keep winning" lane) gated by breadth ≥40%.
+
+### What Changed
+- **`rs_continuation` strategy:** Independent scan of top 24h gainers; entry when still pressing 1h highs (fast-track rules).
+- **RegimeEngine:** 35% weight bull / 25% sideways; merges leader candidates outside watcher top-23.
+- **Allowlist:** `rs_continuation` added for bull/sideways.
+
+### Knobs
+| Env | Default |
+|-----|---------|
+| `RS_CONTINUATION_ENABLED` | `true` |
+| `RS_CONTINUATION_MIN_BREADTH_PCT` | `40` |
+| `RS_CONTINUATION_MIN_PCT_24H` | `8` |
+| `RS_CONTINUATION_MAX_PULLBACK_PCT` | `2.5` |
+
+---
+
+## v9.17 — Jun 16, 2026 — BULL-CAPTURE MODE
+
+> **Mission:** On strong bull tape (breadth ≥30%), capture momentum at full size instead of bleeding on posterior half-size and churn blocks.
+
+### What Changed
+- **Bull-capture tape detection:** When `regime==bull` and `pct_up5 ≥ 30%`, bull-capture mode activates.
+- **Posterior veto waive:** Toxic band (0.70–0.89) no longer forces half-size on bull-capture tape — entries proceed at full size.
+- **Churn guard relax:** Bull-capture longs allow 1 re-entry per 4h (was 3) to avoid missing continuation moves.
+- **Blue-chip rank boost:** Majors + top-200 blue chips get 1.35× rank when bull + breadth ≥40%.
+- **Bug fix:** `_composite_rank_score` referenced `entry_regime` before assignment — moved to top of function.
+
+### Knobs
+| Env | Default |
+|-----|---------|
+| `BULL_CAPTURE_MODE` | `true` |
+| `BULL_CAPTURE_MIN_BREADTH_PCT` | `30` |
+| `BULL_CAPTURE_POSTERIOR_FULL_MIN` | `0.90` |
+| `BULL_CAPTURE_WAIVE_TOXIC_HALF_SIZE` | `true` |
+| `BULL_CAPTURE_CHURN_MAX_ENTRIES` | `1` |
+| `BULL_CAPTURE_CHURN_WINDOW_HOURS` | `4` |
+| `BULL_CAPTURE_BLUECHIP_BREADTH_PCT` | `40` |
+| `BULL_CAPTURE_BLUECHIP_RANK_MULT` | `1.35` |
+| `BULL_CAPTURE_MAJORS` | `BTC,ETH,SOL,BNB` |
+
+### Files
+| File | Change |
+|------|--------|
+| `src/config.py` | v9.17 bull-capture knobs |
+| `backend/server.py` | Helpers, posterior waive, churn relax, rank boost, `_pct_up5` on setups |
+| `tests/test_v917_bull_capture.py` | Unit tests for bull-capture helpers |
+
+---
+
+## Jun 15, 2026 — Session Summary (today)
+
+> One-day arc: market reversal → still no fills → profitability research → v9.15 / v9.15.1 / v9.16 shipped to VM4 → live diagnosis shows **sideways VWAP confluence 80** is now the binding gate (not breadth pause) → **v9.16.1** ships dynamic half-size on improving tape.
+
+---
+
+## v9.16.1 — Jun 15, 2026 — SIDEWAYS VWAP CONFLUENCE TUNING
+
+> **Mission:** Unblock high-quality VWAP longs in sideways regime that are killed by 2-point confluence misses (SPK@78, METIS@79.8, NEAR@79, ZRO@79.7) — at half-size to limit risk.
+
+### The Problem
+- 11 sideways VWAP skips in 1 hour on quality names (posterior 0.92-0.95, TA 92-95)
+- Gate at `SIDEWAYS_VWAP_MIN_CONFLUENCE=80` hard-blocked entries at conf 75-79
+- Tape was improving: `median_24h` +2.0%, breadth 15.6%, regime sideways
+
+### What Changed
+- **Two-tier confluence gate:** Full-size still requires ≥80. When tape is improving (`median_24h > 0`) and confluence is ≥75 but <80, entry proceeds at **half-size**.
+- **New config knobs:** `SIDEWAYS_VWAP_HALF_MIN_CONFLUENCE=75`, `SIDEWAYS_VWAP_HALF_SIZE_ON_IMPROVING_TAPE=true`
+- **Kill switch:** Set `SIDEWAYS_VWAP_HALF_SIZE_ON_IMPROVING_TAPE=false` to revert to hard 80 gate.
+
+### Knobs
+| Env | Default |
+|-----|---------|
+| `SIDEWAYS_VWAP_HALF_MIN_CONFLUENCE` | 75 |
+| `SIDEWAYS_VWAP_HALF_SIZE_ON_IMPROVING_TAPE` | true |
+
+### Files
+| File | Change |
+|------|--------|
+| `src/config.py` | Two new config fields |
+| `backend/server.py` | Two-tier sideways VWAP gate + half-size sizing |
+
+### Expected Impact
+- +1-2 more fills/hour on names like SPK, METIS, NEAR, ZRO at half-size (~$30 instead of $60)
+- Max loss per trade drops from ~$1.92 to ~$0.96 for these borderline entries
+- All other defense layers (4H macro, posterior, ADX≤25) still apply
+
+
+### What triggered the work
+- After v9.14 deploy, bot sat at **0–1 fills** for hours despite **23 long + 7 short** watcher candidates/cycle.
+- User asked whether filters were correct for upside vs missing opportunities; attached quant / market-rank skills for a full research pass.
+- Go-live forensics (~308–492 closed trades): **75% WR but negative expectancy** — avg win ~$4 vs avg loss ~$39 on `vwap_momentum_breakout`; one DEGEN `stop_loss_force_ghost` −$2,249 dominated lifetime stats.
+- Market flipped **bull → sideways** with improving tape: breadth **15–16%**, median 24h **+2%** — choppy pause no longer the story.
+
+### Research conclusions (VM4 + API `/api/trades`)
+| Finding | Detail | Action taken |
+|---------|--------|--------------|
+| Main bleed | `vwap_momentum_breakout` −$2.3k on ~293 trades (9:1 loss asymmetry) | v9.16 bull posterior **half-size**; choppy VWAP hard-block audit |
+| Toxic posterior 0.70–0.89 | −$53 on 105 trades (go-live slice); blocked GRASS/DOGS at conf 78–93 during reversal | v9.15.1 reversal **half-size** at conf≥75 |
+| Choppy × VWAP | 99 trades, PF 0.64 | v9.16 dual-regime block + scale path guard |
+| Pullback edge | +$30–42 on 8–11 trades, PF ~42 | v9.16 `BULL_PULLBACK_RANK_MULT=2.0` |
+| Trail exits | +$635 on 44 trades | Keep — exit path works |
+| Ghost / orphan | DEGEN −$2,249; `ADOPT_ORPHAN_POSITIONS=false` confirmed on VM4 | v9.16 fill limit 200; no adoption |
+| Phase B shorts | 1,232 shadow rows, **0** bear-qualified promotion signals | **Keep shadow-only** |
+| TradFi perps | LITE/TSLA/ORCL −4411 errors | v9.15.1 blocklist |
+
+### Shipped today (all rsync’d to VM4, tests green, bot restarted)
+| Version | Headline | Why |
+|---------|----------|-----|
+| **v9.15** | Bull pause **10%** when `median_24h > 0`; bull confluence **65/52/40** + faster-TF weights | Leaders rip before breadth hits 15%; TSLA-class names scored ~50 on lagging 15m structure |
+| **v9.15.1** | Sideways + positive median → **10%** pause bar; posterior veto → **half-size** in bull/sideways when conf≥75; TradFi denylist | Unblock reversal rips (GRASS/DOGS) without full toxic-band exposure; stop −4411 waste |
+| **v9.16** | Choppy VWAP audit (dual regime + scale guard); bull posterior always half in toxic band; bull pullback rank 2×; ghost fill limit 200 | ≥80% confidence bleed fixes from forensics |
+
+### VM4 deploy & validation
+- **Deploy method:** `rsync` to `ubuntu@ec2-3-104-30-177...` + restart (not `vm4.sh deploy` git pull — would reset local changes).
+- **`.env` pinned on VM4:** v9.15 bull release knobs, v9.15.1 reversal/TradFi, v9.16 profitability knobs; `ADOPT_ORPHAN_POSITIONS=false`.
+- **Tests:** 13 passed on VM4 (`test_v915_*`, `test_v916_profit_hardening`).
+- **Fills since restart:** JUP long (post 0.95, conf 72) → closed **breakeven**; PYTH recovered with exchange SL; **~1 open** at session end.
+
+### Why so few positions *right now* (post v9.16, ~04:40 UTC)
+Tape is **not** blocked by breadth pause anymore (`Breadth release: 10%`, actual breadth **~16%**).
+
+| Layer | What happens | Rightly so? |
+|-------|----------------|-------------|
+| Watcher | 23 long candidates | ✅ |
+| Analyzer | **0 / 30** setups/cycle | ✅ mostly — pump-exhausted names denied |
+| Regime engine | **1–2** merged/cycle | ⚠️ narrow funnel |
+| **Sideways VWAP gate** | SPK/METIS post **0.95**, TA **95**, conf **77–79.8** → **skip** (needs ≥80) | ⚠️ **~2pt over-tight** — action already `full` |
+| 4H macro veto | SKY below EMA99 → block | ✅ trap protection |
+| Posterior / funding / TradFi | Not binding on latest cycles | — |
+
+**Bottom line:** Not “no opportunities” — **1–2 high-quality names/cycle** die on `SIDEWAYS_VWAP_MIN_CONFLUENCE=80` (v9.14 Phase A). Candidate tweak for next patch: **75 at full action** when `median_24h > 0` (v9.16.1 — not shipped yet).
+
+### Log skip counts (lifetime on VM4 `bot.log`)
+| Reason | ~Count |
+|--------|--------|
+| CHOPPY PAUSE | 246 |
+| Funding APR | 225 |
+| Confluence enforced | 95 |
+| 4H macro veto | 100 |
+| Sideways VWAP conf | 4+ (rising post-breadth recovery) |
+| FILLED LONG | 2 |
+| Posterior veto (hard) | 16 |
+
+### Files touched today
+| File | Versions |
+|------|----------|
+| `src/config.py` | v9.15, v9.15.1, v9.16 knobs |
+| `src/entry_confluence.py` | Bull/sideways breadth release, `should_block_vwap_long`, bull confluence |
+| `backend/server.py` | Pause, confluence, posterior, TradFi, scale guard, ranking |
+| `src/position_manager.py` | Ghost fill limit |
+| `src/shadow_logger.py` | Posterior/confluence on shadow shorts (v9.14) |
+| `scripts/replay_short_confluence.py` | Phase B replay |
+| `tests/test_v915_*.py`, `test_v916_profit_hardening.py` | Regression |
+| `docs/handoff-v9.14.md` | Phase A/B handoff |
+
+---
+
+## v9.16 — Jun 15, 2026 — PROFITABILITY HARDENING
+
+> **Mission:** Close the highest-confidence bleed paths from go-live forensics: choppy VWAP leakage, toxic posterior full-size in bull, scale-up bypass, ghost fill reconciliation, pullback priority in bull.
+
+### Fix 1 — Choppy VWAP Audit
+- **What changed:** `should_block_vwap_long()` blocks when **either** `regime` or `effective_regime` is choppy; includes `breakout` setup type; scale-up path now respects the same gate.
+- **Why:** 99 choppy×VWAP trades at PF 0.64; scale path could add size without re-checking choppy block.
+
+### Fix 2 — Bull Posterior Half-Size (not hard block)
+- **What changed:** Toxic band 0.70–0.89 in bull/sideways → **half size** by default (`POSTERIOR_VETO_BULL_HALF_SIZE=true`). Hard block only in choppy without reversal exception.
+- **Why:** Unblocks reversal rips while cutting 9:1 VWAP loss asymmetry on chase entries.
+
+### Fix 3 — Bull Pullback Rank Boost
+- **What changed:** `BULL_PULLBACK_RANK_MULT=2.0` (vs 1.5 global) when `_entry_regime=bull`.
+- **Why:** Pullback PF 41.8 on 8 trades vs VWAP breakout bleed.
+
+### Fix 4 — Ghost Fill Reconciliation
+- **What changed:** `FORCE_GHOST_FILL_LIMIT=200` (was 50) on `fetch_my_trades` during force-ghost close.
+- **Why:** Reduce phantom PnL when exchange SL fill is outside the first 50 trades.
+
+### Knobs
+| Env | Default |
+|-----|---------|
+| `POSTERIOR_VETO_BULL_HALF_SIZE` | true |
+| `BULL_PULLBACK_RANK_MULT` | 2.0 |
+| `FORCE_GHOST_FILL_LIMIT` | 200 |
+
+### Files
+| File | Change |
+|------|--------|
+| `src/entry_confluence.py` | `should_block_vwap_long()`, `breakout` in blocked types |
+| `backend/server.py` | Dual-regime choppy block, scale guard, bull posterior half, pullback rank |
+| `src/position_manager.py` | Wider fill fetch on force-ghost |
+| `tests/test_v916_profit_hardening.py` | Unit tests |
+
+---
+
+## v9.15.1 — Jun 15, 2026 — REVERSAL UNBLOCK + TRADFI HYGIENE
+
+> **Mission:** After v9.15, still only **1 fill** (JUP) — GRASS/DOGS blocked by posterior veto despite conf 78–93; sideways label missed breadth release at 14%; TradFi symbols wasted cycles.
+
+### Fix 1 — Sideways Breadth Release
+- **What changed:** `choppy_pause_breadth_threshold()` now lowers pause bar to **10%** for **sideways + positive `median_24h`** (not only bull).
+- **Why:** Tape at **14% breadth + +2% median** still used 15% pause when regime label was sideways.
+
+### Fix 2 — Posterior Veto → Half-Size on Reversal
+- **What changed:** In bull/sideways with improving median, toxic band 0.70–0.89 → **half size** when confluence ≥75 (`POSTERIOR_VETO_REVERSAL_HALF_SIZE`); hard block only when neither reversal nor bull-half exception applies.
+- **Why:** GRASS (conf 93, post 0.75) and DOGS (conf 78) were skipped entirely — reversal leaders with strong multi-TF alignment.
+
+### Fix 3 — TradFi / Stock Perp Denylist
+- **What changed:** Skip `LITE,TSLA,ORCL,TSM,NFLX,COIN,MSTR` before entry (`TRADFI_SYMBOL_BLOCKLIST`).
+- **Why:** Binance **−4411** TradFi-Perps agreement errors (~45 log hits); not a strategy miss.
+
+### Knobs
+| Env | Default |
+|-----|---------|
+| `POSTERIOR_VETO_REVERSAL_HALF_SIZE` | true |
+| `POSTERIOR_VETO_HALF_MIN_CONFLUENCE` | 75 |
+| `TRADFI_SYMBOL_BLOCKLIST` | LITE,TSLA,ORCL,... |
+
+### Files
+| File | Change |
+|------|--------|
+| `src/entry_confluence.py` | `_breadth_lagging_release_regime`, sideways pause release |
+| `backend/server.py` | TradFi skip, conditional posterior veto |
+| `tests/test_v915_1_reversal_unblock.py` | Unit tests |
+
+---
+
+## v9.15 — Jun 14, 2026 — BULL REVERSAL RELEASE
+
+> **Mission:** Stop missing leader-led reversals where regime=bull and 24h median flips positive but 5m breadth lags below 15%. Loosen multi-TF confluence for the same tape.
+
+### Fix 1 — Regime-Aware Choppy Pause
+- **What changed:** `CHOPPY_PAUSE_BREADTH_BULL_PCT=10` when `regime=bull` AND `median_24h > 0`. Sideways/choppy/bear still use **15%**.
+- **Why:** VM4 reversal: bull + median +1.8% but `pct_up5` peaked at **12.6%** → **233 pause events**, **0 entries**.
+
+### Fix 2 — Bull Reversal Confluence Mode
+- **What changed:** In bull + positive median: thresholds **65 / 52 / 40** (was 75 / 60 / 45); TF weights shift to **5m+1m** (30%+20%); soften **15m lower-highs** and **1m red-streak** penalties (structure lags the rip).
+- **Why:** TSLA post=0.88 TA=88 scored confluence **~50** and was skipped — unrealistic for early reversal candles.
+
+### Knobs
+| Env | Default | Effect |
+|-----|---------|--------|
+| `CHOPPY_PAUSE_BREADTH_BULL_PCT` | 10 | Bull pause bar when median_24h &gt; release |
+| `CHOPPY_PAUSE_BULL_RELEASE_MEDIAN_24H` | 0 | Median must exceed this (%) for bull bar |
+| `CONFLUENCE_BULL_FULL_MIN` | 65 | Full size threshold in bull reversal |
+| `CONFLUENCE_BULL_HALF_MIN` | 52 | Half size threshold |
+| `CONFLUENCE_BULL_SKIP_MIN` | 40 | Skip (not block) below half |
+| `CONFLUENCE_BULL_REVERSAL_MODE` | true | Softer lagging-TF penalties + weight shift |
+
+### Files
+| File | Change |
+|------|--------|
+| `src/config.py` | v9.15 bull pause + confluence knobs |
+| `src/entry_confluence.py` | `choppy_pause_breadth_threshold`, bull weights/penalties |
+| `backend/server.py` | Dynamic pause threshold, pass regime to confluence |
+| `tests/test_v915_bull_release.py` | Unit tests |
+
+---
+
+## Jun 14, 2026 — Session Summary (today)
+
+> One-day arc: STX postmortem → live forensics → v9.13 confluence → v9.14 sideways playbook → VM4 deploy → Phase B held back.
+
+### What triggered the work
+- **STX long** (`vwap_momentum`, regime sideways, posterior 0.956, TA 96) entered into a local top; stopped −$1.59. Strategy path bypassed analyzer’s 4H EMA99 block; breadth was ~8.5% while label still said sideways.
+- **Wallet vs DB gap:** ~307 live trades summed +$8.96 in DB vs ~$250 equity (from ~$375) — orphan/ghost-close accounting fixes in v9.11 still relevant for reconciliation.
+
+### Live forensics (307 trades)
+| Finding | Detail |
+|---------|--------|
+| Toxic posterior band | 0.70–0.89 lost −$53; &lt;0.70 made +$53 |
+| Trail vs stop | Trail exits +$103; stop family −$80 |
+| Sideways regime | +$10.55, PF 4.42 when breadth OK |
+| Choppy regime | −$5.27, PF 0.92 |
+| Shadow shorts (1,151 on VM4) | Unfiltered 37.8% WR, PF 0.89 — not promotion-ready |
+
+### Shipped today
+| Version | Status on VM4 | Headline |
+|---------|---------------|----------|
+| **v9.13** | Deployed | Multi-TF confluence (1m→4H), 4H macro veto on all longs, weak breadth → effective choppy |
+| **v9.14 Phase A** | Deployed | Sideways `bb_mean_rev` rank boost; VWAP in sideways needs conf≥80 + ADX≤25 |
+| **v9.14 Phase B** | **Not enabled** | `SHORTS_LIVE_ENABLED=false` — replay gate **FAIL** (0 bear-filtered shorts in legacy archive) |
+
+### VM4 deploy & validation
+- **Deploy:** `./scripts/vm4.sh deploy` (rsync + restart). Health OK.
+- **Tests:** 11 passed (`tests/test_v914_sideways.py`, `tests/test_v914_short_gates.py`).
+- **Replay** (`scripts/replay_short_confluence.py` on 1,151 shadow rows): filtered **n=0** (no bear regime in archive; legacy rows lack posterior). Gates need n≥50, WR≥55%, PF≥1.2.
+- **Shadow logger fix:** posterior + confluence fields now logged on new shadow shorts for future replay.
+- **Docs:** `docs/handoff-v9.14.md`, `vm3.env` v9.14 knobs (defaults; VM4 `.env` not overwritten by deploy).
+
+### Bot state after deploy (VM4)
+- Equity **~$248.95**, **0 open positions**, today PnL $0.
+- Watcher still finds **~23 long + 7 short** candidates per scan; regime label **sideways**.
+- **Breadth ~8%** (`pct_up5`) → **CHOPPY PAUSE** blocks **all new longs** (threshold 15%). Not “no opportunities” — deliberate risk-off on weak tape.
+- Top-ranked longs (e.g. C, CTR post=1.0 TA=100) never reach entry while pause is on.
+- Shorts run **shadow-only** (4 names/cycle logged: C, CTR vwap short; ORCL, BTCDOM bb_mean_rev short).
+
+---
+
+## v9.14 — Jun 14, 2026 — SIDEWAYS PLAYBOOK + SHADOW-GATED SHORTS
+
+> **Mission:** Phase A — farm sideways ranges (bb_mean_rev over VWAP chase). Phase B — enable filtered bear shorts only after shadow replay passes promotion gates.
+
+### Phase A — Sideways Playbook (live)
+- **A1 Breadth pause:** Keep `CHOPPY_PAUSE_BREADTH_PCT=15` — blocks new longs when breadth &lt;15% (any regime label).
+- **A2 Rank boost:** `SIDEWAYS_BB_MEAN_REV_RANK_MULT=1.5` — in sideways, prioritize `bb_mean_rev` / mean_reversion over VWAP chase in composite rank.
+- **A3 Sideways VWAP gate:** `SIDEWAYS_VWAP_MIN_CONFLUENCE=80` + `SIDEWAYS_VWAP_MAX_ADX=25` — VWAP longs in sideways (breadth ≥15%) only when confluence high and ADX low (range, not trend chase).
+- **A4 Long vetoes:** v9.13 confluence macro veto + posterior band + choppy VWAP block unchanged.
+- **Bugfix:** `_direction` now set at loop start in `server.py` (was referenced before assignment in sideways VWAP gate).
+
+### Phase B — Filtered Bear Shorts (shadow-gated)
+- **Gates (replay):** filtered shorts n≥50, WR≥55%, PF≥1.2 (`scripts/replay_short_confluence.py`).
+- **Live filters:** bear only + short confluence ≥85 + below 4H EMA99 + BTC ≤0.45 + posterior ≥0.80.
+- **Sizing:** `SHORT_SIZE_MULT=0.5`, `SHORT_MAX_LEVERAGE=2`.
+- **Flag:** `SHORTS_LIVE_ENABLED=false` by default — flip only after replay passes on VM4 shadow archive.
+
+### Files
+| File | Change |
+|------|--------|
+| `src/config.py` | v9.14 sideways + short promotion knobs |
+| `src/entry_confluence.py` | `is_vwap_long_setup`, `is_mean_rev_setup`, `passes_short_live_gates`, `adx_1h` |
+| `backend/server.py` | Sideways rank boost, VWAP/ADX gate, short confluence + shadow/live path |
+| `src/shadow_logger.py` | Log confluence_score + gate fields on shadow shorts |
+| `scripts/replay_short_confluence.py` | Promotion gate replay vs `data/shadow_shorts.jsonl` |
+| `tests/test_v914_*.py` | Phase A/B unit tests |
+| `docs/handoff-v9.14.md` | Operator handoff + rollback knobs |
+| `vm3.env` | v9.14 env template (`SHORTS_LIVE_ENABLED=false`) |
+
+### Deploy outcome (Jun 14)
+- Phase A **live** on VM4.
+- Phase B **shadow-only** — replay on legacy `shadow_shorts.jsonl` yielded 0 bear-filtered rows; do not enable `SHORTS_LIVE_ENABLED` until new shadow data passes promotion gates.
+
+---
+
+## v9.13 — Jun 14, 2026 — MULTI-TF CONFLUENCE
+
+> **Mission:** Fuse 1m→4H context before entry; fix STX-class traps (1H breakout in macro downtrend).
+
+### Trigger
+- STX entered long on 1H VWAP while 4H EMA99 + 5m structure were bearish; breadth 8.5% with sideways label.
+
+### Fix 1 — Multi-TF Confluence Scorer (`src/entry_confluence.py`)
+- **What changed:** Weights 4H(15%) / 1H(30%) / 15m(25%) / 5m(20%) / 1m(10%). Actions: full ≥75, half ≥60, skip ≥45, block below. Shadow log: `data/shadow_confluence.jsonl`.
+- **Why:** STX entered on 1H VWAP while 4H EMA99 + 5m structure were bearish.
+
+### Fix 2 — 4H Macro Veto on All Longs
+- **What changed:** `CONFLUENCE_MACRO_VETO=true` — strategy signals cannot bypass 4H EMA99 gate.
+- **Why:** Analyzer blocked STX; regime engine did not.
+
+### Fix 3 — Breadth Weak → Effective Choppy
+- **What changed:** `BREADTH_WEAK_TREAT_CHOPPY_PCT=10` upgrades regime for entry gates; choppy pause fires on weak breadth **regardless** of regime label.
+- **Why:** STX entered at 8.5% breadth while regime was sideways.
+
+### Fix 4 — Confluence Half-Size
+- **What changed:** Score 60–74 → 50% notional before open.
+- **Why:** Graduated sizing preserves marginal setups without full risk.
+
+---
+
+## v9.12 — Jun 9, 2026 — DATA-DRIVEN EDGE
+
+> **Mission:** Stop trading the toxic 0.70–0.89 posterior band, block choppy VWAP longs, favor pullback setups, exit winners sooner in bull.
+
+### Fix 1 — Posterior Veto Band
+- **What changed:** `POSTERIOR_VETO_ENABLED` blocks long entries when posterior ∈ [0.70, 0.89]. Volatile+choppy gate now requires post &lt; 0.70 OR ≥ 0.90.
+- **Why:** Live forensic: &lt;0.70 made +$53 (PF 2.61); 0.70–0.89 lost −$53 across 169 trades.
+
+### Fix 2 — Choppy VWAP/Momentum Long Block
+- **What changed:** `CHOPPY_BLOCK_VWAP_LONG` hard-blocks vwap_momentum, breakout, momentum longs in choppy regime.
+- **Why:** choppy|vwap lost −$19.21 on 99 trades; empty choppy allowlist was bypassed by strategy signals.
+
+### Fix 3 — Empty Allowlist = Block
+- **What changed:** `ALLOWLIST_EMPTY_BLOCKS=true` — empty regime allowlist blocks all longs (volatile+choppy safe pass exempt).
+- **Why:** `set()` was falsy in Python; choppy allowlist gate never fired.
+
+### Fix 4 — Pullback Rank Boost + Earlier Bull Trail
+- **What changed:** `PULLBACK_RANK_MULT=1.5` in rank score; `BULL_TRAIL_SCALE=0.85`; VWAP `TRAIL_ACTIVATE_PCT` 1.5→1.2.
+- **Why:** Pullback PF 42 (+$29.59 n=8); trail+tier path +$102 vs stop family −$80.
+
+### Fix 5 — TA Score Persistence
+- **What changed:** `Position.ta_score` saved to DB on open/close for postmortem attribution.
+- **Why:** Regime min-TA gate couldn't be audited on closed trades.
+
+---
+
+## v9.11 — Jun 14, 2026 — STOP THE BLEED
+
+> **Mission:** Halt choppy-tape marginal entries, fix orphan/exchange-closed PnL gaps, tighten loser exits.
+
+### Fix 1 — Choppy Breadth Pause
+- **What changed:** `CHOPPY_PAUSE_ENTRIES` + `CHOPPY_PAUSE_BREADTH_PCT=15`. Blocks all new long entries when regime=choppy and watcher `pct_up5` &lt; 15%. Log: `CHOPPY PAUSE`.
+- **Why:** Bot kept entering at 9–11% breadth; last week −$11.93 at 51% WR.
+
+### Fix 2 — Regime Min TA + Volume + Dump Gate
+- **What changed:** `REGIME_MIN_TA_CHOPPY=72`, `REGIME_MIN_TA_SIDEWAYS=68`; `WATCHER_MIN_VOLUME` enforced at entry; strategy signals re-check `is_long_dump_blocked`.
+- **Why:** Marginal alts (KITE, OPEN, STRK) stopped out −$1.5–2; thin names passed bull-only scan floor.
+
+### Fix 3 — Stop-Loss Cooldown 45m / 90m Choppy
+- **What changed:** `SYMBOL_COOLDOWN_STOP_MINUTES=45`, `SYMBOL_COOLDOWN_STOP_CHOPPY_MINUTES=90`; applies to `stop_loss_exchange_closed`.
+- **Why:** Revenge-trading same symbol after exchange SL.
+
+### Fix 4 — PnL Accounting (Orphan Sweep + Crash Sweep)
+- **What changed:** Orphan sweep uses `_execute_exit` + `_handle_position_exit`; BTC crash sweep persists trades; `scripts/reconcile_wallet.py`.
+- **Why:** DB pnl sum +$8.96 vs ~$125 wallet drawdown; ghost_close_sync skipped fill reconciliation.
+
+### Fix 5 — Faster Loser Exits in Chop
+- **What changed:** `TIME_EXIT_EARLY_LOSS_HOURS_CHOPPY=3`, sideways=4.5; choppy `trail_dist` 2.0→1.3×.
+- **Why:** Losers held too long; exchange SL ate positions before trail.
+
+---
+
+## v9.10 — Jun 12, 2026 — BULL CAPITAL ROTATION
+
+> **Mission:** Stop starving the bot in bull tape — 136/day correlation blocks while OG/SUPER ranked #1.
+
+### Fix 1 — Regime-Aware Correlation Guard
+- **What changed:** `CORRELATION_GUARD_MAX_ALTS_*` — bull=4, sideways=3, bear=2, choppy=1 (was hardcoded 2).
+- **Why:** Two-alt cap blocked every top-ranked signal with `correlation_guard(2_alts_open)` while ASR-tier names held slots.
+
+### Fix 2 — Liquidity-Weighted Rank Score
+- **What changed:** `rank = posterior × ta × liq_mult(vol_usd) × blue_chip_bonus`.
+- **Why:** 90% microcap could outrank 80% deep-book leader; slots went to wrong names.
+
+### Fix 3 — Bull Volume Floor ($5M)
+- **What changed:** `WATCHER_MIN_VOLUME_BULL_USD=5M` in bull regime scans.
+- **Why:** $2.4M ASR names pass momentum but bleed on spread/wicks.
+
+### Fix 4 — Surgical Rank Rotation (Bull Only)
+- **What changed:** On correlation block, if new rank ≥68, close weakest open alt (pnl&lt;0.3% or vol&lt;$4M) via `rank_rotation_out`.
+- **Why:** Capital rotation without v7.3 blanket rotation (0% WR). Replaces weak with strong only.
+
+---
+
+## v9.9 — Jun 12, 2026 — THOUSAND CUTS (EXIT ECONOMICS)
+
+> **Mission:** Fix the exit machinery that converts winners into micro-exits — Phase-2 trail auto-engage on BE stop, collapsed post-tier trails, and untracked fees — without touching v9.8 entry funnel.
+
+### Fix 1 — Un-collapse Post-Tier Trail
+- **What changed:** `TIER1_TRAIL_TIGHTEN_MULT` (0.50) and `TIER2_TRAIL_TIGHTEN_MULT` (0.30); post-tier1 respects ATR price-trail floor; grep `TIER1 TRAIL`.
+- **Why:** Hardcoded 0.15 = 0.18–0.3% trail below spread noise; runners never reached `trailing_stop_exchange_closed` (+$1.90 avg).
+
+### Fix 2 — Phase-2 Trail Requires Real MFE
+- **What changed:** `PHASE2_TRAIL_REQUIRE_ACTIVATE` (default true); BE stop above entry no longer instantly activates 0.30× micro trail; grep `PHASE2 TRAIL GATED`.
+- **Why:** 13 micro-wins ≤$0.35 from +0.5–0.8% MFE clips; BE floor unchanged, upside room to +1.5% trail activation.
+
+### Fix 3 — Fee Capture + Honest Exit Labels
+- **What changed:** 0.05%/side fee estimate on exchange-closed/partial paths; `stop_loss` at/above entry → `breakeven_stop` (10 min cooldown); `total_fees_usd` on partial DB docs.
+- **Why:** Pre-fee +$4.52 masked ~$8–10/wk taker drag; SL cohort contaminated by BE clips labeled stop_loss.
+
+---
+
+## v9.8 — Jun 12, 2026 — PROFIT ROCKET (RALLY FUNNEL FIX)
+
+> **Mission:** Admit long entries during breadth-confirmed alt rallies that were structurally blocked by EMA99, choppy misclassification, and watcher ranking that buried leaders.
+
+### Fix 1 — Breadth-Aware EMA99 Tolerance
+- **What changed:** Three config knobs (`BREADTH_RALLY_PCT_UP5`, `BREADTH_RALLY_MEDIAN_24H`, `EMA99_RALLY_TOLERANCE`). When both breadth thresholds confirm a rally, the 4H EMA99 long gate relaxes 0.98→0.95 (never disabled). `AnalyzerAgent.analyze()` accepts `breadth`; legacy pipeline passes `_watcher.last_breadth`. Grep-able log: `EMA99 RALLY TOLERANCE`.
+- **Why:** Early-rally movers sit below 4H EMA99 — the gate blocked the entire cohort at 17.5% pct_up5 tape with zero long entries.
+
+### Fix 2 — BigBrother Breadth Override 20%→15%
+- **What changed:** Alt-breadth choppy→sideways override reads `cfg.breadth_rally_pct_up5` (default 0.15) instead of hardcoded 0.20.
+- **Why:** At 17.5% pct_up5 the v9.7 override missed, regime stayed choppy (+5 min score, 60% short slots).
+
+### Fix 3 — Watcher RS Rally Bonus
+- **What changed:** `_score_symbol` adds capped +10 relative-strength bonus (`rs_rally` in score_breakdown) for longs when double breadth confirmation holds.
+- **Why:** Setup-score ranking penalized extended leaders; rally movers missed top-30 before the analyzer could see them.
+
+### Fix 4 — VWAP Momentum Partial-Candle vol_ratio
+- **What changed:** `vwap_momentum.py` averages volume over 20 completed 1h bars (`[-21:-1]`) and pro-rates the in-progress candle by elapsed fraction (floor 0.25) before computing `vol_ratio`; reason string logs raw vs pro-rated.
+- **Why:** Comparing partial-hour volume to a full-bar average structurally understated breakout strength for ~40min/hour, delaying 81% WR entries until late in the candle.
+
+---
+
 ## v9.7 — Jun 12, 2026 — ALT-BREADTH RALLY & SLOT REBALANCE
 
 > **Mission:** Stop misclassifying broad alt rallies as choppy when BTC is flat, rebalance watcher slots when shorts are disabled, and soften the volatile+choppy entry gate so high-TA mid-caps can pass.

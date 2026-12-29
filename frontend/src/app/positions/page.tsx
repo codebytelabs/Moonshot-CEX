@@ -28,14 +28,34 @@ interface Position {
 export default function PositionsPage() {
   const [positions, setPositions] = useState<Position[]>([]);
   const [history, setHistory] = useState<unknown[]>([]);
+  const [yoloHoldings, setYoloHoldings] = useState<
+    Array<{
+      symbol: string;
+      market_usd: number;
+      qty: number;
+      pnl_pct: number;
+      action: string;
+      tier: string;
+    }>
+  >([]);
+  const [yoloEquity, setYoloEquity] = useState<number | null>(null);
+  const [futuresEquity, setFuturesEquity] = useState<number | null>(null);
   const readOnly = useReadOnly();
 
   const load = async () => {
     try {
       const data = await apiFetch("/api/portfolio");
       setPositions((data.open_positions as Position[]) ?? []);
+      setFuturesEquity(Number(data.equity ?? 0));
       const h = await apiFetch("/api/trades?limit=100");
       setHistory(h.trades ?? []);
+      try {
+        const y = await apiFetch("/api/yolo/portfolio");
+        setYoloHoldings(y.holdings || []);
+        setYoloEquity(Number(y.equity_usd ?? 0));
+      } catch {
+        /* yolo optional */
+      }
     } catch (e) {
       console.error(e);
     }
@@ -80,8 +100,11 @@ export default function PositionsPage() {
       <Sidebar />
       <main className="flex-1 flex flex-col min-h-0 overflow-y-auto mobile-pb">
         <header className="h-11 shrink-0 border-b border-cyan-900/20 bg-[#0A0F0D]/90 flex items-center px-3 md:px-4 gap-2 md:gap-3">
-          <span className="text-[10px] md:text-xs font-bold tracking-[0.25em] uppercase neon-text-cyan mono">Positions</span>
+          <span className="text-[10px] md:text-xs font-bold tracking-[0.25em] uppercase neon-text-cyan mono">Futures Positions</span>
           <span className="text-[10px] mono text-slate-600">{positions.length} open</span>
+          {futuresEquity != null && (
+            <span className="text-[10px] mono text-slate-500">eq ${futuresEquity.toFixed(0)}</span>
+          )}
           <div className="ml-auto flex items-center gap-2">
             {readOnly && (
               <span className="px-1.5 py-0.5 rounded border border-amber-500/30 bg-amber-500/10 text-[8px] font-bold text-amber-400 mono tracking-wider">LIVE VIEW</span>
@@ -105,8 +128,51 @@ export default function PositionsPage() {
         </header>
 
         <div className="p-3 md:p-4 space-y-4">
+          {(futuresEquity != null && futuresEquity < 1) && (
+            <div className="px-3 py-2 rounded border border-amber-500/25 bg-amber-500/5 text-[10px] mono text-amber-200/90">
+              Futures wallet empty. Live Spot book is on{" "}
+              <a href="/yolo" className="text-cyan-400 underline">
+                YOLO
+              </a>
+              {yoloEquity != null ? ` (equity ~$${yoloEquity.toFixed(0)})` : ""}.
+            </div>
+          )}
+
+          {yoloHoldings.length > 0 && (
+            <section>
+              <h2 className="text-[10px] mono text-cyan-600 uppercase tracking-widest mb-2">
+                YOLO Spot Holdings ({yoloHoldings.length})
+              </h2>
+              <div className="panel overflow-hidden">
+                <table className="w-full text-[10px] mono">
+                  <thead>
+                    <tr className="border-b border-white/5">
+                      {["Symbol", "Tier", "Qty", "Value", "PnL%", "Action"].map((h) => (
+                        <th key={h} className="text-left px-3 py-2 text-slate-600 font-medium">{h}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {yoloHoldings.map((h) => (
+                      <tr key={h.symbol} className="border-b border-white/3">
+                        <td className="px-3 py-2 text-cyan-300 font-semibold">{h.symbol}</td>
+                        <td className="px-3 py-2 text-slate-500">{h.tier}</td>
+                        <td className="px-3 py-2 text-slate-300">{h.qty}</td>
+                        <td className="px-3 py-2 text-slate-300">${Number(h.market_usd).toFixed(2)}</td>
+                        <td className={`px-3 py-2 ${Number(h.pnl_pct) >= 0 ? "text-green-400" : "text-red-400"}`}>
+                          {Number(h.pnl_pct).toFixed(2)}%
+                        </td>
+                        <td className="px-3 py-2 text-slate-400">{h.action}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
+
           <section>
-            <h2 className="text-[10px] mono text-slate-600 uppercase tracking-widest mb-2">Open Positions</h2>
+            <h2 className="text-[10px] mono text-slate-600 uppercase tracking-widest mb-2">Open Futures Positions</h2>
             {positions.length === 0 ? (
               <div className="panel p-8 flex flex-col items-center text-slate-700">
                 <span className="text-3xl">📊</span>

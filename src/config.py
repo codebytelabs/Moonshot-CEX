@@ -93,12 +93,17 @@ class Settings(BaseSettings):
 
     # ── Watcher ─────────────────────────────────────────────────────────────
     watcher_min_volume_24h_usd: float = Field(default=2_000_000.0, alias="WATCHER_MIN_VOLUME_24H_USD")
+    # v9.10: Higher liquidity bar in bull — avoids ASR-tier names stealing slots.
+    watcher_min_volume_bull_usd: float = Field(default=5_000_000.0, alias="WATCHER_MIN_VOLUME_BULL_USD")
     watcher_top_n: int = Field(default=30, alias="WATCHER_TOP_N")  # was 20 — wider universe for dual-side
 
     # ── Analyzer ────────────────────────────────────────────────────────────
     analyzer_min_score: float = Field(default=40.0, alias="ANALYZER_MIN_SCORE")  # sideways=45, bear=50 after regime boost
     analyzer_top_n: int = Field(default=12, alias="ANALYZER_TOP_N")  # was 5 — need more pipeline for 6-10 positions
     analyzer_timeframes: List[str] = Field(default=["5m", "15m", "1h", "4h"], alias="ANALYZER_TIMEFRAMES")
+    breadth_rally_pct_up5: float = Field(default=0.15, alias="BREADTH_RALLY_PCT_UP5")
+    breadth_rally_median_24h: float = Field(default=1.5, alias="BREADTH_RALLY_MEDIAN_24H")
+    ema99_rally_tolerance: float = Field(default=0.95, alias="EMA99_RALLY_TOLERANCE")
 
     # ── Context Agent ────────────────────────────────────────────────────────
     context_agent_enabled: bool = Field(default=True, alias="CONTEXT_AGENT_ENABLED")
@@ -114,6 +119,27 @@ class Settings(BaseSettings):
 
     # ── Risk Management ─────────────────────────────────────────────────────
     max_positions: int = Field(default=3, alias="MAX_POSITIONS")
+    # v9.10: Regime-aware alt correlation caps (was hardcoded 2 — blocked bull leaders).
+    correlation_guard_max_alts_bull: int = Field(default=4, alias="CORRELATION_GUARD_MAX_ALTS_BULL")
+    correlation_guard_max_alts_sideways: int = Field(default=4, alias="CORRELATION_GUARD_MAX_ALTS_SIDEWAYS")
+    correlation_guard_max_alts_bear: int = Field(default=2, alias="CORRELATION_GUARD_MAX_ALTS_BEAR")
+    correlation_guard_max_alts_choppy: int = Field(default=1, alias="CORRELATION_GUARD_MAX_ALTS_CHOPPY")
+    correlation_guard_bull_hot_breadth_pct: float = Field(
+        default=50.0, alias="CORRELATION_GUARD_BULL_HOT_BREADTH_PCT"
+    )
+    correlation_guard_max_alts_bull_hot: int = Field(
+        default=5, alias="CORRELATION_GUARD_MAX_ALTS_BULL_HOT"
+    )
+    # Jun-20 cluster: correlated stops when breadth weak — cap alts tighter
+    correlation_guard_weak_breadth_pct: float = Field(
+        default=15.0, alias="CORRELATION_GUARD_WEAK_BREADTH_PCT"
+    )
+    correlation_guard_max_alts_weak_breadth: int = Field(
+        default=2, alias="CORRELATION_GUARD_MAX_ALTS_WEAK_BREADTH"
+    )
+    # v9.10: Rank rotation — replace weak/thin open alt with top-ranked signal (bull only).
+    rank_rotation_min_score: float = Field(default=68.0, alias="RANK_ROTATION_MIN_SCORE")
+    rank_rotation_weak_vol_usd: float = Field(default=4_000_000.0, alias="RANK_ROTATION_WEAK_VOL_USD")
     max_portfolio_exposure_pct: float = Field(default=0.50, alias="MAX_PORTFOLIO_EXPOSURE_PCT")
     max_single_exposure_pct: float = Field(default=0.15, alias="MAX_SINGLE_EXPOSURE_PCT")
     max_risk_per_trade_pct: float = Field(default=0.08, alias="MAX_RISK_PER_TRADE_PCT")
@@ -148,6 +174,11 @@ class Settings(BaseSettings):
     trailing_stop_distance_pct: float = Field(default=4.0, alias="TRAILING_STOP_DISTANCE_PCT")
     tier1_r_multiple: float = Field(default=2.0, alias="TIER1_R_MULTIPLE")
     tier1_exit_pct: float = Field(default=0.33, alias="TIER1_EXIT_PCT")
+    # v9.9: Post-tier trail tighten multipliers (was hardcoded 0.15).
+    tier1_trail_tighten_mult: float = Field(default=0.50, alias="TIER1_TRAIL_TIGHTEN_MULT")
+    tier2_trail_tighten_mult: float = Field(default=0.30, alias="TIER2_TRAIL_TIGHTEN_MULT")
+    # v9.9: Phase-2 trail only after MFE ≥ trail_activate (not merely BE stop above entry).
+    phase2_trail_require_activate: bool = Field(default=True, alias="PHASE2_TRAIL_REQUIRE_ACTIVATE")
     tier2_r_multiple: float = Field(default=3.0, alias="TIER2_R_MULTIPLE")
     tier2_exit_pct: float = Field(default=0.30, alias="TIER2_EXIT_PCT")
     runner_trailing_stop_pct: float = Field(default=0.03, alias="RUNNER_TRAILING_STOP_PCT")
@@ -235,6 +266,273 @@ class Settings(BaseSettings):
     # Hard stop-loss ceiling for VWAP momentum breakout trades.
     # Avg loss was -$2.07; capping at -2.0% trims outlier losses.
     vwap_max_sl_pct: float = Field(default=-2.0, alias="VWAP_MAX_SL_PCT")
+
+    # ── v9.11 Stop-the-Bleed (choppy/sideways gates) ────────────────────────
+    choppy_pause_entries: bool = Field(default=True, alias="CHOPPY_PAUSE_ENTRIES")
+    # Breadth threshold in percent (e.g. 15 = 15% of alts up 5%+ in 24h).
+    choppy_pause_breadth_pct: float = Field(default=15.0, alias="CHOPPY_PAUSE_BREADTH_PCT")
+    # v9.22: Pullback/mean-rev bypass weak-breadth pause (VWAP chase stays blocked).
+    choppy_pause_bypass_enabled: bool = Field(
+        default=True, alias="CHOPPY_PAUSE_BYPASS_ENABLED"
+    )
+    # ── v9.23 Rocket recovery — live playbook + bad-family shadow ────────────
+    live_allowed_setup_types: str = Field(
+        default="pullback,ema_ribbon_pullback,bb_mean_reversion,mean_reversion",
+        alias="LIVE_ALLOWED_SETUP_TYPES",
+    )
+    live_blocked_setup_types: str = Field(
+        default=(
+            "vwap_momentum_breakout,momentum,rs_continuation,breakout,"
+            "breakout_orb,consolidation_breakout"
+        ),
+        alias="LIVE_BLOCKED_SETUP_TYPES",
+    )
+    live_bad_family_shadow_only: bool = Field(
+        default=True, alias="LIVE_BAD_FAMILY_SHADOW_ONLY"
+    )
+    # ── v9.24 Pullback rocket — merge guard + restart PnL backfill ───────────
+    live_playbook_merge_guard_enabled: bool = Field(
+        default=True, alias="LIVE_PLAYBOOK_MERGE_GUARD_ENABLED"
+    )
+    restart_pnl_backfill_enabled: bool = Field(
+        default=True, alias="RESTART_PNL_BACKFILL_ENABLED"
+    )
+    live_allowed_legacy_slots: int = Field(
+        default=3, alias="LIVE_ALLOWED_LEGACY_SLOTS"
+    )
+    # ── v9.25 Safer rocket — green tape pullback priority ────────────────────
+    green_tape_rocket_enabled: bool = Field(
+        default=True, alias="GREEN_TAPE_ROCKET_ENABLED"
+    )
+    green_tape_min_breadth_pct: float = Field(
+        default=15.0, alias="GREEN_TAPE_MIN_BREADTH_PCT"
+    )
+    green_tape_legacy_slots: int = Field(default=4, alias="GREEN_TAPE_LEGACY_SLOTS")
+    green_tape_confluence_half_min: float = Field(
+        default=65.0, alias="GREEN_TAPE_CONFLUENCE_HALF_MIN"
+    )
+    green_tape_rocket_min_notional: float = Field(
+        default=25.0, alias="GREEN_TAPE_ROCKET_MIN_NOTIONAL"
+    )
+    # v9.28: On green tape, do not stack choppy/posterior half-size (dust notionals).
+    green_tape_waive_half_stacks: bool = Field(
+        default=True, alias="GREEN_TAPE_WAIVE_HALF_STACKS"
+    )
+    live_playbook_drop_shadow_from_queue: bool = Field(
+        default=True, alias="LIVE_PLAYBOOK_DROP_SHADOW_FROM_QUEUE"
+    )
+    # v9.28 Money-printer rocket — concurrency + exit harvest
+    max_entries_per_cycle: int = Field(default=3, alias="MAX_ENTRIES_PER_CYCLE")
+    symbol_cooldown_trail_minutes: float = Field(
+        default=15.0, alias="SYMBOL_COOLDOWN_TRAIL_MINUTES"
+    )
+    early_breakeven_mfe_pct: float = Field(
+        default=0.5, alias="EARLY_BREAKEVEN_MFE_PCT"
+    )
+    early_breakeven_mfe_pct_bull: float = Field(
+        default=1.2, alias="EARLY_BREAKEVEN_MFE_PCT_BULL"
+    )
+    breakeven_r_multiple: float = Field(default=1.0, alias="BREAKEVEN_R_MULTIPLE")
+    breakeven_r_multiple_bull: float = Field(
+        default=1.5, alias="BREAKEVEN_R_MULTIPLE_BULL"
+    )
+    bull_trail_activate_pct: float = Field(
+        default=1.2, alias="BULL_TRAIL_ACTIVATE_PCT"
+    )
+    bull_tier1_r_multiple: float = Field(default=1.5, alias="BULL_TIER1_R_MULTIPLE")
+    bull_tier1_exit_pct: float = Field(default=0.10, alias="BULL_TIER1_EXIT_PCT")
+    # ── v9.26 Multi-edge rocket — sideways VWAP promotion ────────────────────
+    live_sideways_vwap_promoted: bool = Field(
+        default=True, alias="LIVE_SIDEWAYS_VWAP_PROMOTED"
+    )
+    live_sideways_vwap_max_slots: int = Field(
+        default=1, alias="LIVE_SIDEWAYS_VWAP_MAX_SLOTS"
+    )
+
+    choppy_pause_bypass_half_size: bool = Field(
+        default=True, alias="CHOPPY_PAUSE_BYPASS_HALF_SIZE"
+    )
+    regime_min_ta_choppy: float = Field(default=72.0, alias="REGIME_MIN_TA_CHOPPY")
+    regime_min_ta_sideways: float = Field(default=68.0, alias="REGIME_MIN_TA_SIDEWAYS")
+    symbol_cooldown_stop_minutes: float = Field(default=45.0, alias="SYMBOL_COOLDOWN_STOP_MINUTES")
+    symbol_cooldown_stop_choppy_minutes: float = Field(
+        default=90.0, alias="SYMBOL_COOLDOWN_STOP_CHOPPY_MINUTES"
+    )
+    time_exit_early_loss_pct: float = Field(default=-1.0, alias="TIME_EXIT_EARLY_LOSS_PCT")
+    time_exit_early_loss_hours_choppy: float = Field(
+        default=3.0, alias="TIME_EXIT_EARLY_LOSS_HOURS_CHOPPY"
+    )
+    time_exit_early_loss_hours_sideways: float = Field(
+        default=4.5, alias="TIME_EXIT_EARLY_LOSS_HOURS_SIDEWAYS"
+    )
+
+    # ── v9.12 Data-Driven Edge (go-live forensic) ───────────────────────────
+    posterior_veto_enabled: bool = Field(default=True, alias="POSTERIOR_VETO_ENABLED")
+    posterior_veto_low: float = Field(default=0.70, alias="POSTERIOR_VETO_LOW")
+    posterior_veto_high: float = Field(default=0.89, alias="POSTERIOR_VETO_HIGH")
+    # block = skip in choppy; half_size = 50% notional in toxic band (v9.16 intent)
+    posterior_veto_mode: str = Field(default="half_size", alias="POSTERIOR_VETO_MODE")
+    choppy_block_vwap_long: bool = Field(default=True, alias="CHOPPY_BLOCK_VWAP_LONG")
+    pullback_rank_mult: float = Field(default=2.5, alias="PULLBACK_RANK_MULT")
+    # Demote VWAP chase in slot ranking — trail path rarely reached on marginal VWAP entries
+    vwap_chase_rank_demote_mult: float = Field(
+        default=0.80, alias="VWAP_CHASE_RANK_DEMOTE_MULT"
+    )
+    # REGIME_SCALE bull trail multiplier override (<1 = earlier trail activation)
+    bull_trail_scale: float = Field(default=0.85, alias="BULL_TRAIL_SCALE")
+    # Empty regime allowlist means block (not allow-all)
+    allowlist_empty_blocks: bool = Field(default=True, alias="ALLOWLIST_EMPTY_BLOCKS")
+
+    # ── v9.13 Multi-TF Confluence Engine ─────────────────────────────────────
+    confluence_enabled: bool = Field(default=True, alias="CONFLUENCE_ENABLED")
+    # When false, log confluence but only macro_veto blocks entries
+    confluence_enforce: bool = Field(default=True, alias="CONFLUENCE_ENFORCE")
+    confluence_macro_veto: bool = Field(default=True, alias="CONFLUENCE_MACRO_VETO")
+    confluence_full_min: float = Field(default=75.0, alias="CONFLUENCE_FULL_MIN")
+    confluence_half_min: float = Field(default=60.0, alias="CONFLUENCE_HALF_MIN")
+    confluence_skip_min: float = Field(default=45.0, alias="CONFLUENCE_SKIP_MIN")
+    # Breadth pct_up5 below this → treat regime as choppy for entry gates
+    breadth_weak_treat_choppy_pct: float = Field(
+        default=10.0, alias="BREADTH_WEAK_TREAT_CHOPPY_PCT"
+    )
+
+    # ── v9.14 Phase A — Sideways playbook ────────────────────────────────────
+    sideways_bb_mean_rev_rank_mult: float = Field(
+        default=1.5, alias="SIDEWAYS_BB_MEAN_REV_RANK_MULT"
+    )
+    sideways_vwap_min_confluence: float = Field(
+        default=80.0, alias="SIDEWAYS_VWAP_MIN_CONFLUENCE"
+    )
+    sideways_vwap_max_adx: float = Field(default=25.0, alias="SIDEWAYS_VWAP_MAX_ADX")
+
+    # ── v9.16.1 Sideways VWAP half-size on improving tape ───────────────────
+    # When sideways + median_24h > 0, allow VWAP longs at this lower confluence
+    # floor — but at half size. Full-size still requires sideways_vwap_min_confluence.
+    sideways_vwap_half_min_confluence: float = Field(
+        default=75.0, alias="SIDEWAYS_VWAP_HALF_MIN_CONFLUENCE"
+    )
+    sideways_vwap_half_size_on_improving_tape: bool = Field(
+        default=True, alias="SIDEWAYS_VWAP_HALF_SIZE_ON_IMPROVING_TAPE"
+    )
+
+    # ── v9.14 Phase B — Filtered bear shorts (shadow-gated) ─────────────────
+    shorts_live_enabled: bool = Field(default=False, alias="SHORTS_LIVE_ENABLED")
+    short_confluence_full_min: float = Field(default=85.0, alias="SHORT_CONFLUENCE_FULL_MIN")
+    short_confluence_half_min: float = Field(default=75.0, alias="SHORT_CONFLUENCE_HALF_MIN")
+    short_posterior_min: float = Field(default=0.80, alias="SHORT_POSTERIOR_MIN")
+    short_btc_max_score: float = Field(default=0.45, alias="SHORT_BTC_MAX_SCORE")
+    short_size_mult: float = Field(default=0.5, alias="SHORT_SIZE_MULT")
+    short_max_leverage: int = Field(default=2, alias="SHORT_MAX_LEVERAGE")
+    short_promotion_min_n: int = Field(default=50, alias="SHORT_PROMOTION_MIN_N")
+    short_promotion_min_wr: float = Field(default=0.55, alias="SHORT_PROMOTION_MIN_WR")
+    short_promotion_min_pf: float = Field(default=1.2, alias="SHORT_PROMOTION_MIN_PF")
+    short_min_stop_loss_pct: float = Field(default=-2.5, alias="SHORT_MIN_STOP_LOSS_PCT")
+    short_tape_max_breadth_pct: float = Field(
+        default=15.0, alias="SHORT_TAPE_MAX_BREADTH_PCT"
+    )
+    short_tape_max_median_24h: float = Field(
+        default=0.0, alias="SHORT_TAPE_MAX_MEDIAN_24H"
+    )
+
+    # ── v9.15 Bull reversal release (breadth-lagging rips) ───────────────────
+    # In bull + positive 24h median, use lower breadth bar (leaders rip first).
+    choppy_pause_breadth_bull_pct: float = Field(
+        default=10.0, alias="CHOPPY_PAUSE_BREADTH_BULL_PCT"
+    )
+    choppy_pause_bull_release_median_24h: float = Field(
+        default=0.0, alias="CHOPPY_PAUSE_BULL_RELEASE_MEDIAN_24H"
+    )
+    confluence_bull_full_min: float = Field(default=65.0, alias="CONFLUENCE_BULL_FULL_MIN")
+    confluence_bull_half_min: float = Field(default=52.0, alias="CONFLUENCE_BULL_HALF_MIN")
+    confluence_bull_skip_min: float = Field(default=40.0, alias="CONFLUENCE_BULL_SKIP_MIN")
+    confluence_bull_reversal_mode: bool = Field(
+        default=True, alias="CONFLUENCE_BULL_REVERSAL_MODE"
+    )
+
+    # ── v9.15.1 Reversal unblock + TradFi hygiene ────────────────────────────
+    posterior_veto_reversal_half_size: bool = Field(
+        default=True, alias="POSTERIOR_VETO_REVERSAL_HALF_SIZE"
+    )
+    posterior_veto_half_min_confluence: float = Field(
+        default=75.0, alias="POSTERIOR_VETO_HALF_MIN_CONFLUENCE"
+    )
+    tradfi_symbol_blocklist: str = Field(
+        default=(
+            "LITE,TSLA,ORCL,TSM,NFLX,COIN,MSTR,SNDK,NVDA,MSFT,AAPL,AMZN,META,GOOG,"
+            "AMD,GOOGL,NATGAS,CRCL"
+        ),
+        alias="TRADFI_SYMBOL_BLOCKLIST",
+    )
+
+    # ── v9.16 Profitability hardening ────────────────────────────────────────
+    posterior_veto_bull_half_size: bool = Field(
+        default=True, alias="POSTERIOR_VETO_BULL_HALF_SIZE"
+    )
+    bull_pullback_rank_mult: float = Field(default=2.5, alias="BULL_PULLBACK_RANK_MULT")
+    force_ghost_fill_limit: int = Field(default=200, alias="FORCE_GHOST_FILL_LIMIT")
+
+    # ── v9.17 Bull-capture mode ───────────────────────────────────────────────
+    bull_capture_mode: bool = Field(default=True, alias="BULL_CAPTURE_MODE")
+    bull_capture_min_breadth_pct: float = Field(
+        default=30.0, alias="BULL_CAPTURE_MIN_BREADTH_PCT"
+    )
+    bull_capture_posterior_full_min: float = Field(
+        default=0.90, alias="BULL_CAPTURE_POSTERIOR_FULL_MIN"
+    )
+    bull_capture_waive_toxic_half_size: bool = Field(
+        default=True, alias="BULL_CAPTURE_WAIVE_TOXIC_HALF_SIZE"
+    )
+    bull_capture_churn_max_entries: int = Field(
+        default=1, alias="BULL_CAPTURE_CHURN_MAX_ENTRIES"
+    )
+    bull_capture_churn_window_hours: float = Field(
+        default=4.0, alias="BULL_CAPTURE_CHURN_WINDOW_HOURS"
+    )
+    bull_capture_bluechip_breadth_pct: float = Field(
+        default=40.0, alias="BULL_CAPTURE_BLUECHIP_BREADTH_PCT"
+    )
+    bull_capture_bluechip_rank_mult: float = Field(
+        default=1.35, alias="BULL_CAPTURE_BLUECHIP_RANK_MULT"
+    )
+    bull_capture_majors: str = Field(
+        default="BTC,ETH,SOL,BNB", alias="BULL_CAPTURE_MAJORS"
+    )
+
+    # ── v9.18 RS Continuation (bull-market complement) ───────────────────────
+    rs_continuation_enabled: bool = Field(default=True, alias="RS_CONTINUATION_ENABLED")
+    rs_continuation_min_breadth_pct: float = Field(
+        default=40.0, alias="RS_CONTINUATION_MIN_BREADTH_PCT"
+    )
+    rs_continuation_min_pct_24h: float = Field(
+        default=12.0, alias="RS_CONTINUATION_MIN_PCT_24H"
+    )
+    rs_continuation_min_confluence: float = Field(
+        default=75.0, alias="RS_CONTINUATION_MIN_CONFLUENCE"
+    )
+    rs_continuation_max_pullback_pct: float = Field(
+        default=2.5, alias="RS_CONTINUATION_MAX_PULLBACK_PCT"
+    )
+    rs_continuation_min_volume_usd: float = Field(
+        default=5_000_000.0, alias="RS_CONTINUATION_MIN_VOLUME_USD"
+    )
+    rs_continuation_max_spread_pct: float = Field(
+        default=1.0, alias="RS_CONTINUATION_MAX_SPREAD_PCT"
+    )
+    rs_continuation_scan_top_n: int = Field(
+        default=12, alias="RS_CONTINUATION_SCAN_TOP_N"
+    )
+    rs_continuation_min_stop_loss_pct: float = Field(
+        default=-2.5, alias="RS_CONTINUATION_MIN_STOP_LOSS_PCT"
+    )
+    rs_continuation_bull_cooldown_minutes: float = Field(
+        default=20.0, alias="RS_CONTINUATION_BULL_COOLDOWN_MINUTES"
+    )
+    rs_continuation_bull_cooldown_breadth_pct: float = Field(
+        default=50.0, alias="RS_CONTINUATION_BULL_COOLDOWN_BREADTH_PCT"
+    )
+    rs_continuation_bull_cooldown_max_loss_pct: float = Field(
+        default=-1.5, alias="RS_CONTINUATION_BULL_COOLDOWN_MAX_LOSS_PCT"
+    )
 
     # ── v9.1 Nightly Postmortem (Rec #8) ─────────────────────────────────────
     postmortem_enabled: bool = Field(default=True, alias="POSTMORTEM_ENABLED")

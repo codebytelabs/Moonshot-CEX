@@ -1,0 +1,48 @@
+[Unit]
+Description=MoonshotDEX v2 Shadow Desk (paper only — LIVE OFF)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/root/moonshot-cex
+Environment=PYTHONPATH=/root/moonshot-cex
+EnvironmentFile=-/root/moonshot-cex/.env
+# === KILL LIVE — do not set DEX_LIVE=1 until shadow review ===
+Environment=DEX_LIVE=0
+Environment=DEX_PAPER=1
+Environment=DEX_AUTONOMOUS=1
+Environment=DEX_PAPER_TRADES=1
+Environment=DEX_RH_LIVE=1
+# Dual loop
+Environment=DEX_RISK_SECONDS=90
+Environment=DEX_DISCOVERY_MINUTES=15
+# Conservative book
+Environment=DEX_MAX_POS=3
+Environment=DEX_POS_CAP=0.18
+Environment=DEX_CASH_FLOOR=0.20
+Environment=DEX_CUT_LOSS=-0.18
+Environment=DEX_TP1=0.35
+Environment=DEX_TP2=0.80
+Environment=DEX_TRAIL_ARM=0.50
+Environment=DEX_TRAIL=0.22
+Environment=DEX_ROTATE=0
+Environment=DEX_MIN_ORDER=8
+Environment=DEX_MAX_ORDER=80
+Environment=DEX_COMPOSITE_MIN=62
+Environment=DEX_MAX_ENTRY_H24=80
+Environment=DEX_DAILY_MAX_LOSS=0.08
+Environment=DEX_SLIPPAGE_BPS=1000
+Environment=DEX_SHADOW_FEE_BPS=100
+Environment=DEX_SHADOW_SLIP_BPS=800
+Environment=DEX_FAIL_BL_HOURS=6
+Environment=DEX_INCLUDE_BOOSTS=1
+Environment=DEX_PRIMARY_CHAIN=robinhood
+Environment=DEX_CHAINS=robinhood,base,ethereum,arbitrum,solana
+Environment=DEX_EQUITY_USD=220
+Environment=DEX_DB=/root/moonshot-cex/data/dex/dex_shadow.db
+ExecStart=/root/moonshot-cex/.venv/bin/python -m dex maintain
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

@@ -1,6 +1,9 @@
 """
 Strategy modules for Moonshot-CEX multi-strategy trading engine.
 
+Path-forward: capital allocator is trend_core + portfolio.trend_sleeve (spot).
+Intraday strategies below remain for timing/research — not primary capital.
+
 v7.0 Regime-Adaptive Strategies:
   - EMATrendStrategy: Dual EMA trend following with ADX (bull/bear)
   - BBMeanRevStrategy: Bollinger Band mean reversion with RSI (sideways)
@@ -21,6 +24,7 @@ from .ema_trend import EMATrendStrategy
 from .bb_mean_rev import BBMeanRevStrategy
 from .vwap_momentum import VWAPMomentumStrategy
 from .bb_squeeze import BBSqueezeStrategy
+from .rs_continuation import RSContinuationStrategy
 from .regime_engine import RegimeEngine
 
 __all__ = [
@@ -33,6 +37,7 @@ __all__ = [
     "BBMeanRevStrategy",
     "VWAPMomentumStrategy",
     "BBSqueezeStrategy",
+    "RSContinuationStrategy",
     "VWAPMomentumShortStrategy",
     "BreakoutShortStrategy",
     "RegimeEngine",

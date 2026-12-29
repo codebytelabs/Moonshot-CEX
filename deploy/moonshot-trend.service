@@ -1,0 +1,30 @@
+[Unit]
+Description=Moonshot Trend Sleeve (spot majors long-or-cash — weekly)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/root/moonshot-cex
+Environment=PYTHONPATH=/root/moonshot-cex
+EnvironmentFile=-/root/moonshot-cex/.env
+# Strategy 1 — ONLY live capital allocator (Binance spot). DEX stays off.
+Environment=TREND_LIVE=1
+Environment=TREND_FORCE_START=1
+Environment=TREND_LOOKBACK=50
+Environment=TREND_SYMBOLS=BTC/USDT,ETH/USDT,SOL/USDT,ADA/USDT,DOGE/USDT
+Environment=TREND_EQUITY_USD=150
+Environment=TREND_REBALANCE_WEEKDAY=0
+Environment=TREND_LOOP_HOURS=6
+Environment=TREND_WAREHOUSE=/root/moonshot-cex/data/warehouse/ohlcv
+Environment=TREND_STATE=/root/moonshot-cex/data/trend_sleeve_state.json
+Environment=DEX_LIVE=0
+Environment=SHORTS_ENABLED=false
+Environment=SHORTS_LIVE_ENABLED=false
+Environment=YOLO_LIVE=0
+Environment=YOLO_PAPER=1
+ExecStart=/root/moonshot-cex/.venv/bin/python -m src.portfolio.trend_sleeve maintain
+Restart=always
+RestartSec=60
+
+[Install]
+WantedBy=multi-user.target

@@ -11,11 +11,13 @@ import {
   ChevronLeft,
   ChevronRight,
   Building2,
+  Rocket,
 } from "lucide-react";
 
 const NAV = [
-  { href: "/", icon: LayoutDashboard, label: "OVERWATCH" },
-  { href: "/positions", icon: TrendingUp, label: "POSITIONS" },
+  { href: "/", icon: LayoutDashboard, label: "DEX DESK" },
+  { href: "/yolo", icon: Rocket, label: "LEGACY YOLO" },
+  { href: "/positions", icon: TrendingUp, label: "BOOK" },
   { href: "/agents", icon: Activity, label: "AGENTS" },
   { href: "/office", icon: Building2, label: "OFFICE" },
   { href: "/settings", icon: Settings, label: "CONFIG" },
@@ -33,7 +35,7 @@ export default function Sidebar() {
         <Radio size={18} className="text-cyan-400 shrink-0 animate-pulse" />
         {!collapsed && (
           <span className="text-sm font-black tracking-widest neon-text-cyan mono">
-            M-CEX
+            M-DEX
           </span>
         )}
       </div>
