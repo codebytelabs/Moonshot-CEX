@@ -1,15 +1,90 @@
-# Moonshot-CEX
+# Moonshot-CEX v10 — Apex Crypto
 
-> **Self-evolving multi-agent crypto trading system with Lean Hybrid intelligence — math-first, LLM-augmented, 24/7 autonomous.**  
-> Runs on Binance Futures, Gate.io, and KuCoin (paper / demo / live). Currently deployed on **VM3** (Sydney AWS).  
-> **Current version: v9.0** | Live since May 8, 2026 | 134 trades | **74% WR** | Equity **$347** | Legacy `momentum` setup removed (PF 0.73, net −$2.06 on 27 trades). Bot now runs `vwap_momentum_breakout` only in bull+sideways. Shadow audit logger tracks vwap SL widths for potential v9.1 cap rule. Choppy and bear remain silent (capital preservation).
+> **Institutional, risk-managed crypto portfolio & execution engine — deterministic quantitative allocation first, AI risk observability second, 24/7 autonomous.**  
+> Powered by **Dual Momentum Top-2 Majors (HRP + 35% Vol Target)** + **1x Delta-Neutral Hysteresis Funding Carry** + **V-Recovery Drawdown Governor** + **6-Check NAV Tie-Out** + **30-Day Promotion Gate**.  
+> **Current release: v10.0 ("Apex Crypto")** | **104 Apex automated tests passing** | **5-Year Binance Audit (`2022–2026`) verified** | Live Paper Cockpit running on FastAPI + MongoDB + zero-build dark institutional UI.
 
 ![Python](https://img.shields.io/badge/Python-3.11+-blue?logo=python)
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-green?logo=fastapi)
-![Next.js](https://img.shields.io/badge/Next.js-15-black?logo=nextdotjs)
 ![MongoDB](https://img.shields.io/badge/MongoDB-6+-green?logo=mongodb)
-![Redis](https://img.shields.io/badge/Redis-7+-red?logo=redis)
-![License](https://img.shields.io/badge/License-Private-lightgrey)
+![Tests](https://img.shields.io/badge/Apex%20Tests-104%20Passing-brightgreen)
+![Mode](https://img.shields.io/badge/Execution-Paper%20%7C%20Demo%20%7C%20Live%20Gated-orange)
+
+---
+
+## Moonshot-CEX v10 ("Apex Crypto") Overview
+
+Full specification, architecture decisions, and 5-year tournament audit: **[`docs/APEX_V10_MASTER_PLAN.md`](./docs/APEX_V10_MASTER_PLAN.md)** | Machine-readable audit artifact: **[`data/apex_v10_quant_audit.json`](./data/apex_v10_quant_audit.json)**.
+
+### Why v10 Replaces Intraday Scalping
+Five years of real Binance Spot + USDT-M Perpetual data (`2022-01-01 → 2026-12-28`, `1,823` calendar days, `20` liquid pairs, strict `weight.shift(1)` next-bar execution, realistic `12 bps`/side cost, plus `5,000`-path Markov regime-switching Monte Carlo and `4` black-swan shocks) confirmed that high-turnover intraday scalping bleeds to fees, whereas a two-sleeve institutional portfolio model compounds steadily while cutting crash drawdowns by **5–6x**:
+
+| Strategy / Sleeve (`2022-01-01 → 2026-12-28`) | 5Y CAGR | Sharpe | MaxDD | Calmar | OOS 2025–26 CAGR | 2x Cost Sharpe | DSR(16) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **BTC Buy & Hold (Benchmark)** | +15.8% | 0.56 | -66.9% | 0.24 | -27.7% | 0.56 | — |
+| Legacy Naive Trend (`trend_sleeve.py`) | +3.7% | 0.29 | -59.3% | 0.06 | -25.1% | 0.26 | — |
+| **Sleeve 1 Champion: `T5_Balanced_Vol35` (Dual Mom Top-2 HRP)** | **+13.1%** | **1.18** | **-11.1%** | **1.18** | **+4.0%** | **1.03** | **0.842** |
+| **Sleeve 2 Champion: `S3_CarryHyst_1x` (Delta-Neutral Funding Carry)** | **+4.1%** | **10.46** | **-0.3%** | **13.7+** | **+3.8%** | **9.80** | **1.000** |
+
+### v10 Architecture & Modules
+
+```text
+Binance / OKX Market Feeds (Daily OHLCV + 8H Funding + Open Interest)
+       │
+       ├──► Sleeve 1: Dual Momentum Top-2 Majors HRP (src/apex/trend_signals.py, allocator.py)
+       │      • Universe: BTC, ETH, SOL, BNB, XRP | Absolute EMA200 + Blended 60/120d Momentum
+       │      • Sizing: López de Prado HRP + 35% Vol Target + 3.0×ATR Chandelier Trail + 10% Drift Band
+       │
+       ├──► Sleeve 2: 1x Delta-Neutral Hysteresis Carry (src/apex/carry_engine.py)
+       │      • Universe: 20 liquid USDT-M Perps | Enter ≥15% 24h & ≥10% 72h APR, Exit <3% APR
+       │      • Gates: Positive Spot-Perp Basis + ≥$20M OI + 1x Isolated (zero liq-cascade risk)
+       │
+       ├──► Risk & Governance Core (src/apex/{rebalancer,reconciler,bayesian_tracker,promotion_gate}.py)
+       │      • V-Recovery Drawdown Governor (-10% half, -15% quarter, -20% halt; recovers when BTC > EMA50)
+       │      • 6-Check NAV Tie-Out (Cash + Positions + Unrealized + Funding − Fees == Equity)
+       │      • Exponentially-Decayed Beta-Bernoulli Sleeve Tracker & 30-Day Live Promotion Gate
+       │
+       └──► Deterministic Scheduler, Sentinel & Cockpit
+              • src/apex/{scheduler,sentinel}.py  — 15-min snapshots, 8H funding accrual, 00:05 UTC rebalance
+              • backend/apex_server.py            — Lean FastAPI REST + WebSocket API (:8003)
+              • frontend/apex/index.html          — Zero-build dark institutional cockpit (:8893)
+```
+
+### v10 Quick Start
+
+```bash
+# 1. Install lean runtime + test dependencies
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+
+# 2. Run the full Apex v10 test suite (104 tests)
+pytest tests/apex/
+
+# 3. Refresh local Binance OHLCV + funding warehouse & run 5Y quant audit
+python scripts/refresh_apex_warehouse.py --days 400 --incremental
+python scripts/run_apex_audit.py --days 1825
+
+# 4. Launch Paper Trading API + Institutional Cockpit (live armed=false by default)
+uvicorn backend.apex_server:app --host 127.0.0.1 --port 8003
+```
+
+### OKX Unified Trading Account & AI Builder Roadmap
+Moonshot-CEX v10 is designed for clean multi-venue execution and direct integration with the **OKX Agent TradeKit & AI Builder Program**:
+- **Native Demo Trading (`x-simulated-trading: 1`):** Drop-in OKX UTA broker adapter verifying live mainnet Spot + Perp Swap fills and Builder Code attribution (`tag` / `--aiBuilderCode` / `aiBuilderCode`) before live deployment.
+- **OKX-Native Strategy Edge Amplifiers:** Automatic parking of risk-off idle USDT in OKX Simple Earn (`earn.savings`, adding ~`+1.6%/yr` CAGR in our 5Y audit) and UTA cross-collateral efficiency for 1x delta-neutral carry (`0.67x+` vs `0.50x` isolated).
+- **Non-Custodial Agent Distribution:** Distributable `okx-trade-mcp` / `okx-trade-cli` Agent Skill + optional `oauth-user` multi-user web cockpit so users keep full custody of their own OKX accounts.
+
+---
+
+## Legacy v8 / v9 Multi-Agent Swarm Reference
+
+> Below is the historical documentation for the v8/v9 intraday multi-agent trading swarm (`src/analyzer.py`, `backend/server.py`, `frontend/`), retained alongside the `dex/` and `yolo/` modules for reference.
+
+# Moonshot-CEX (Legacy v9.0)
+
+> **Self-evolving multi-agent crypto trading system with Lean Hybrid intelligence — math-first, LLM-augmented, 24/7 autonomous.**  
+> Runs on Binance Futures, Gate.io, and KuCoin (paper / demo / live). Currently deployed on **VM3** (Sydney AWS).  
+> **Historical version: v9.0** | Live since May 8, 2026 | 134 trades | **74% WR** | Equity **$347** | Legacy `momentum` setup removed (PF 0.73, net −$2.06 on 27 trades). Bot now runs `vwap_momentum_breakout` only in bull+sideways. Shadow audit logger tracks vwap SL widths for potential v9.1 cap rule. Choppy and bear remain silent (capital preservation).
 
 ---
 

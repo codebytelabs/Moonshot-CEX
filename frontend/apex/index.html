@@ -1,0 +1,953 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Moonshot-CEX v10 · Apex Institutional Cockpit</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js" defer></script>
+  <style>
+    :root {
+      --bg-0: #090b10;
+      --bg-1: #11151d;
+      --bg-2: #161c26;
+      --line: #1c2330;
+      --line-strong: #273142;
+      --text-0: #eef2f7;
+      --text-1: #a7b1c2;
+      --text-2: #6b7689;
+      --emerald: #10b981;
+      --emerald-dim: rgba(16, 185, 129, 0.14);
+      --amber: #f59e0b;
+      --amber-dim: rgba(245, 158, 11, 0.14);
+      --crimson: #ef4444;
+      --crimson-dim: rgba(239, 68, 68, 0.15);
+      --steel: #60a5fa;
+      --steel-dim: rgba(96, 165, 250, 0.12);
+      --mono: "JetBrains Mono", "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg-0);
+      color: var(--text-0);
+      font-family: var(--sans);
+      font-size: 13px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+    }
+    .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+    .container { max-width: 1480px; margin: 0 auto; padding: 14px 18px 36px; }
+
+    /* Header */
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 16px;
+      background: var(--bg-1);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      margin-bottom: 12px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand-dot {
+      width: 9px; height: 9px; border-radius: 50%;
+      background: var(--emerald);
+      box-shadow: 0 0 8px rgba(16, 185, 129, 0.6);
+    }
+    .brand-dot.offline { background: var(--crimson); box-shadow: 0 0 8px rgba(239, 68, 68, 0.6); }
+    .brand-title { font-size: 14px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
+    .brand-sub { color: var(--text-2); font-size: 11px; letter-spacing: 0.04em; }
+
+    .pills { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 4px 9px; border-radius: 4px;
+      border: 1px solid var(--line-strong);
+      background: var(--bg-2);
+      color: var(--text-1);
+      font-family: var(--mono); font-size: 11px; font-weight: 600;
+      letter-spacing: 0.04em; text-transform: uppercase;
+    }
+    .pill.emerald { color: var(--emerald); background: var(--emerald-dim); border-color: rgba(16,185,129,0.35); }
+    .pill.amber { color: var(--amber); background: var(--amber-dim); border-color: rgba(245,158,11,0.35); }
+    .pill.crimson { color: var(--crimson); background: var(--crimson-dim); border-color: rgba(239,68,68,0.4); }
+    .pill.steel { color: var(--steel); background: var(--steel-dim); border-color: rgba(96,165,250,0.3); }
+
+    .btn {
+      cursor: pointer; border-radius: 4px; padding: 5px 11px;
+      font-family: var(--mono); font-size: 11px; font-weight: 600;
+      border: 1px solid var(--line-strong); background: var(--bg-2); color: var(--text-0);
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+    .btn:hover { border-color: var(--text-2); background: #1e2633; }
+    .btn-halt { border-color: rgba(239,68,68,0.5); color: var(--crimson); background: var(--crimson-dim); }
+    .btn-halt.is-halted { border-color: rgba(16,185,129,0.5); color: var(--emerald); background: var(--emerald-dim); }
+
+    /* KPI Strip */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .kpi {
+      background: var(--bg-1);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 12px 14px;
+    }
+    .kpi-label {
+      color: var(--text-2);
+      font-size: 10px; font-weight: 600;
+      letter-spacing: 0.08em; text-transform: uppercase;
+      margin-bottom: 4px;
+    }
+    .kpi-val { font-family: var(--mono); font-size: 20px; font-weight: 700; color: var(--text-0); }
+    .kpi-sub { font-family: var(--mono); font-size: 11px; color: var(--text-2); margin-top: 2px; }
+    .pos { color: var(--emerald); }
+    .neg { color: var(--crimson); }
+    .warn { color: var(--amber); }
+
+    /* Main Grid */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+    .panel {
+      background: var(--bg-1);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .panel-wide { grid-column: 1 / -1; }
+    .panel-head {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--line);
+      background: rgba(22, 28, 38, 0.55);
+    }
+    .panel-title {
+      font-size: 11px; font-weight: 700;
+      letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-1);
+    }
+    .panel-meta { font-family: var(--mono); font-size: 11px; color: var(--text-2); }
+    .panel-body { padding: 12px 14px; flex: 1; }
+
+    .chart-wrap { position: relative; height: 245px; width: 100%; }
+    .chart-fallback {
+      height: 100%; display: flex; align-items: center; justify-content: center;
+      color: var(--text-2); font-family: var(--mono); font-size: 12px;
+      border: 1px dashed var(--line-strong); border-radius: 6px; padding: 12px; text-align: center;
+    }
+
+    /* Tables */
+    .tbl-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th {
+      text-align: left; padding: 6px 8px;
+      color: var(--text-2); font-size: 10px; font-weight: 600;
+      text-transform: uppercase; letter-spacing: 0.06em;
+      border-bottom: 1px solid var(--line);
+      white-space: nowrap;
+    }
+    td {
+      padding: 6px 8px; border-bottom: 1px solid rgba(28, 35, 48, 0.7);
+      font-family: var(--mono); font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    tr:last-child td { border-bottom: none; }
+    .num { text-align: right; }
+    .tag {
+      display: inline-block; padding: 1px 6px; border-radius: 3px;
+      font-size: 10px; font-weight: 600; text-transform: uppercase;
+    }
+    .tag-active { color: var(--emerald); background: var(--emerald-dim); }
+    .tag-eligible { color: var(--steel); background: var(--steel-dim); }
+    .tag-gated { color: var(--text-2); background: var(--bg-2); }
+    .tag-buy { color: var(--emerald); background: var(--emerald-dim); }
+    .tag-sell { color: var(--crimson); background: var(--crimson-dim); }
+    .tag-fund { color: var(--amber); background: var(--amber-dim); }
+
+    /* Stress & Audit Grid */
+    .audit-stats {
+      display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 8px; margin-bottom: 10px;
+    }
+    .mini-box {
+      background: var(--bg-2); border: 1px solid var(--line);
+      border-radius: 6px; padding: 8px 10px;
+    }
+    .mini-label { font-size: 10px; color: var(--text-2); text-transform: uppercase; letter-spacing: 0.06em; }
+    .mini-val { font-family: var(--mono); font-size: 14px; font-weight: 700; margin-top: 2px; }
+
+    .stress-grid {
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px; margin-top: 10px;
+    }
+    .stress-badge {
+      background: var(--bg-2); border: 1px solid var(--line-strong);
+      border-radius: 6px; padding: 9px 11px;
+    }
+    .stress-head {
+      display: flex; justify-content: space-between; align-items: center;
+      font-size: 11px; font-weight: 700; color: var(--text-1); margin-bottom: 3px;
+    }
+    .stress-detail { font-family: var(--mono); font-size: 11px; color: var(--text-2); }
+
+    /* Checklist */
+    .check-list { list-style: none; display: grid; gap: 6px; }
+    .check-item {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 6px 9px; border-radius: 5px;
+      background: var(--bg-2); border: 1px solid var(--line);
+      font-family: var(--mono); font-size: 11px;
+    }
+    .check-ok { color: var(--emerald); }
+    .check-wait { color: var(--amber); }
+
+    .subhead {
+      font-size: 10px; font-weight: 700; letter-spacing: 0.07em;
+      text-transform: uppercase; color: var(--text-2); margin: 12px 0 6px;
+    }
+    .feed-tabs { display: flex; gap: 6px; }
+    .footer {
+      display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+      margin-top: 8px; color: var(--text-2); font-family: var(--mono); font-size: 11px;
+    }
+    @media (max-width: 1120px) {
+      .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .grid-2 { grid-template-columns: 1fr; }
+      .audit-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 640px) {
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .stress-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <span id="ws-dot" class="brand-dot offline" title="WebSocket status"></span>
+        <div>
+          <div class="brand-title">MOONSHOT-CEX v10 APEX</div>
+          <div class="brand-sub" id="hdr-sub">Institutional Crypto Risk-Managed Cockpit · Dual Momentum Top-2 HRP + 1x Carry</div>
+        </div>
+      </div>
+      <div class="pills">
+        <span class="pill steel" id="pill-profile">PROFILE: BALANCED</span>
+        <span class="pill amber" id="pill-mode">PAPER</span>
+        <span class="pill emerald" id="pill-dd">DD GOV: NOMINAL</span>
+        <span class="pill" id="pill-tieout">TIE-OUT: --</span>
+        <button class="btn" id="btn-dry-run" type="button">DRY RUN</button>
+        <button class="btn btn-halt" id="btn-halt" type="button">EMERGENCY HALT</button>
+      </div>
+    </header>
+
+    <!-- KPI Strip -->
+    <section class="kpi-grid">
+      <div class="kpi">
+        <div class="kpi-label">Live Equity (NAV)</div>
+        <div class="kpi-val" id="kpi-nav">$--</div>
+        <div class="kpi-sub" id="kpi-nav-sub">Cash: $--</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Return vs BTC HODL</div>
+        <div class="kpi-val" id="kpi-ret">--</div>
+        <div class="kpi-sub" id="kpi-btc-sub">BTC Bench: --</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Active Trend Gross</div>
+        <div class="kpi-val" id="kpi-trend">--</div>
+        <div class="kpi-sub" id="kpi-vol-sub">Ex-Ante Vol: --</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Active Carry Alloc</div>
+        <div class="kpi-val" id="kpi-carry">--</div>
+        <div class="kpi-sub" id="kpi-carry-sub">Slots: 0 / 5</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Funding Earned</div>
+        <div class="kpi-val" id="kpi-funding">$0.00</div>
+        <div class="kpi-sub" id="kpi-fees-sub">Fees: $0.00</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Max Drawdown</div>
+        <div class="kpi-val" id="kpi-maxdd">0.00%</div>
+        <div class="kpi-sub" id="kpi-dd-sub">Cur DD: 0.00%</div>
+      </div>
+    </section>
+
+    <!-- Main Grid -->
+    <main class="grid-2">
+      <!-- 1. Equity Curve -->
+      <section class="panel panel-wide">
+        <div class="panel-head">
+          <span class="panel-title">Live Equity Curve vs BTC HODL (Normalized = 100)</span>
+          <span class="panel-meta" id="chart-meta">Awaiting snapshots…</span>
+        </div>
+        <div class="panel-body">
+          <div class="chart-wrap" id="chart-container">
+            <canvas id="equity-chart"></canvas>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. Sleeve 1 Matrix -->
+      <section class="panel">
+        <div class="panel-head">
+          <span class="panel-title">Sleeve 1 · Dual Momentum Top-2 HRP Matrix</span>
+          <span class="panel-meta" id="s1-meta">Mode: dual_momentum_top2</span>
+        </div>
+        <div class="panel-body">
+          <div class="tbl-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Symbol</th>
+                  <th>EMA200</th>
+                  <th class="num">60/120 Score</th>
+                  <th class="num">Rank</th>
+                  <th class="num">HRP Wt</th>
+                  <th class="num">Target Wt</th>
+                  <th class="num">Held Wt</th>
+                </tr>
+              </thead>
+              <tbody id="s1-tbody">
+                <tr><td colspan="7" style="color:var(--text-2);text-align:center;">No Sleeve 1 signals yet</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="subhead">Dry-Run Rebalance Preview</div>
+          <div id="dry-run-box" class="mini-box mono" style="font-size:11px;color:var(--text-2);">
+            Click "DRY RUN" to inspect proposed orders without executing.
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. Sleeve 2 Carry Blotter + Scanner -->
+      <section class="panel">
+        <div class="panel-head">
+          <span class="panel-title">Sleeve 2 · Hysteresis Funding Carry Blotter &amp; Scanner</span>
+          <span class="panel-meta" id="s2-meta">0 active · 20 tracked</span>
+        </div>
+        <div class="panel-body">
+          <div class="subhead" style="margin-top:0;">Open Delta-Neutral Slots (1x Isolated)</div>
+          <div class="tbl-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Pair</th>
+                  <th class="num">Notional</th>
+                  <th class="num">24h APR</th>
+                  <th class="num">72h APR</th>
+                  <th class="num">Basis bps</th>
+                  <th class="num">Funding</th>
+                </tr>
+              </thead>
+              <tbody id="s2-active-tbody">
+                <tr><td colspan="6" style="color:var(--text-2);text-align:center;">No open carry pairs</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="subhead">Top Carry Scanner (20 Liquid USDT-M Perps)</div>
+          <div class="tbl-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Symbol</th>
+                  <th>Status</th>
+                  <th class="num">Spot APR</th>
+                  <th class="num">24h / 72h</th>
+                  <th class="num">Basis bps</th>
+                  <th class="num">OI ($M)</th>
+                </tr>
+              </thead>
+              <tbody id="s2-scanner-tbody">
+                <tr><td colspan="6" style="color:var(--text-2);text-align:center;">Awaiting live quotes…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. 5Y Quant Audit & Markov Cone & 4 Black-Swan Stress Badges -->
+      <section class="panel">
+        <div class="panel-head">
+          <span class="panel-title">5Y Quant Audit · 5,000-Path Markov Cone (T5_Balanced_Vol35)</span>
+          <span class="panel-meta" id="audit-meta">Binance 2022–2026</span>
+        </div>
+        <div class="panel-body">
+          <div class="audit-stats">
+            <div class="mini-box">
+              <div class="mini-label">5Y CAGR</div>
+              <div class="mini-val pos" id="aud-cagr">--</div>
+            </div>
+            <div class="mini-box">
+              <div class="mini-label">Sharpe / DSR</div>
+              <div class="mini-val" id="aud-sharpe">--</div>
+            </div>
+            <div class="mini-box">
+              <div class="mini-label">Max DD / 2× Cost</div>
+              <div class="mini-val warn" id="aud-dd">--</div>
+            </div>
+            <div class="mini-box">
+              <div class="mini-label">±20% Stability</div>
+              <div class="mini-val" id="aud-stab">--</div>
+            </div>
+          </div>
+          <div class="audit-stats">
+            <div class="mini-box">
+              <div class="mini-label">Markov P5</div>
+              <div class="mini-val neg" id="mc-p5">--</div>
+            </div>
+            <div class="mini-box">
+              <div class="mini-label">Markov P50</div>
+              <div class="mini-val pos" id="mc-p50">--</div>
+            </div>
+            <div class="mini-box">
+              <div class="mini-label">Markov P95</div>
+              <div class="mini-val pos" id="mc-p95">--</div>
+            </div>
+            <div class="mini-box">
+              <div class="mini-label">DD95 / P(&gt;0)</div>
+              <div class="mini-val" id="mc-dd95">--</div>
+            </div>
+          </div>
+          <div class="subhead">4 Adversarial Black-Swan Stress Tests</div>
+          <div class="stress-grid" id="stress-grid">
+            <div class="stress-badge">
+              <div class="stress-head"><span>A · FTX/LUNA Flash Crash</span><span class="tag tag-gated">--</span></div>
+              <div class="stress-detail">Loading audit…</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. Promotion Gate + Recent Fills/Funding -->
+      <section class="panel">
+        <div class="panel-head">
+          <span class="panel-title">30-Day Paper-to-Live Gate &amp; Recent Activity</span>
+          <span class="panel-meta" id="gate-meta">0.0 / 30 days</span>
+        </div>
+        <div class="panel-body">
+          <ul class="check-list" id="gate-list">
+            <li class="check-item"><span>Loading promotion gate…</span><span class="check-wait">--</span></li>
+          </ul>
+          <div class="subhead" style="display:flex;justify-content:space-between;align-items:center;">
+            <span>Recent Fills &amp; 8h Funding Settlements</span>
+            <span class="feed-tabs" id="feed-summary">0 fills · 0 funding</span>
+          </div>
+          <div class="tbl-wrap" style="max-height:220px;overflow-y:auto;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Time (UTC)</th>
+                  <th>Type</th>
+                  <th>Symbol</th>
+                  <th class="num">Amount / Notional</th>
+                  <th class="num">Fee / Rate</th>
+                </tr>
+              </thead>
+              <tbody id="trades-tbody">
+                <tr><td colspan="5" style="color:var(--text-2);text-align:center;">No fills or funding events yet</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span id="ftr-next">Next UTC — 15m: -- · Carry: -- · Daily: --</span>
+      <span id="ftr-sync">Last sync: --</span>
+    </footer>
+  </div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      const state = {
+        halted: false,
+        chart: null,
+        ws: null,
+        wsRetryMs: 1000,
+      };
+
+      const $ = (id) => document.getElementById(id);
+      const isNum = (v) => typeof v === "number" && Number.isFinite(v);
+      const fmtUsd = (v) => isNum(v) ? "$" + v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "$--";
+      const fmtPct = (v, d = 2) => isNum(v) ? (v * 100).toFixed(d) + "%" : "--";
+      const fmtPctRaw = (v, d = 2) => isNum(v) ? v.toFixed(d) + "%" : "--";
+      const fmtSignPct = (v, d = 2) => {
+        if (!isNum(v)) return "--";
+        const s = v >= 0 ? "+" : "";
+        return s + (v * 100).toFixed(d) + "%";
+      };
+      const fmtTime = (iso) => {
+        if (!iso) return "--";
+        const s = String(iso);
+        return s.length >= 19 ? s.slice(5, 19).replace("T", " ") : s;
+      };
+      const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => (
+        { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]
+      ));
+
+      async function fetchJson(url, opts) {
+        const res = await fetch(url, opts);
+        if (!res.ok) {
+          let detail = "HTTP " + res.status;
+          try {
+            const err = await res.json();
+            if (err && err.detail) detail = err.detail;
+          } catch (_) {}
+          const e = new Error(detail);
+          e.status = res.status;
+          throw e;
+        }
+        return res.json();
+      }
+
+      function renderState(data) {
+        if (!data || typeof data !== "object") return;
+        state.halted = Boolean(data.halted);
+
+        const profile = String(data.profile || "balanced").toUpperCase();
+        const mode = String(data.mode || "paper").toUpperCase();
+        const ddState = String(data.dd_governor_state || "NOMINAL").toUpperCase();
+
+        $("pill-profile").textContent = "PROFILE: " + profile;
+        const modePill = $("pill-mode");
+        modePill.textContent = mode + (state.halted ? " · HALTED" : "");
+        modePill.className = "pill " + (state.halted ? "crimson" : mode === "LIVE" ? "emerald" : "amber");
+
+        const ddPill = $("pill-dd");
+        ddPill.textContent = "DD GOV: " + ddState;
+        ddPill.className = "pill " + (ddState === "NOMINAL" || ddState === "V_REBOUND_RELEASED" ? "emerald" : ddState === "THROTTLED_L1" ? "amber" : "crimson");
+
+        const haltBtn = $("btn-halt");
+        haltBtn.textContent = state.halted ? "RESUME TRADING" : "EMERGENCY HALT";
+        haltBtn.className = "btn btn-halt" + (state.halted ? " is-halted" : "");
+
+        const nav = data.nav_usd ?? data.equity_usd;
+        const startEq = data.starting_equity_usd || 10000;
+        const pnlPct = isNum(data.pnl_pct) ? data.pnl_pct : (isNum(nav) && startEq > 0 ? (nav - startEq) / startEq : null);
+        const btcBench = data.btc_benchmark_nav;
+        const btcRet = isNum(btcBench) && startEq > 0 ? (btcBench - startEq) / startEq : null;
+
+        $("kpi-nav").textContent = fmtUsd(nav);
+        $("kpi-nav-sub").textContent = "Cash: " + fmtUsd(data.cash_usd);
+
+        const retEl = $("kpi-ret");
+        retEl.textContent = fmtSignPct(pnlPct);
+        retEl.className = "kpi-val " + (isNum(pnlPct) ? (pnlPct >= 0 ? "pos" : "neg") : "");
+        $("kpi-btc-sub").textContent = "BTC Bench: " + fmtSignPct(btcRet);
+
+        $("kpi-trend").textContent = fmtPct(data.active_trend_gross_pct ?? 0, 1);
+        const exVol = data.regime && isNum(data.regime.ex_ante_vol) ? data.regime.ex_ante_vol : (data.latest_trend_allocation && data.latest_trend_allocation.ex_ante_vol);
+        $("kpi-vol-sub").textContent = "Ex-Ante Vol: " + (isNum(exVol) ? fmtPct(exVol, 1) : "--");
+
+        $("kpi-carry").textContent = fmtPct(data.active_carry_pct ?? 0, 1);
+        const slotCount = data.active_carry_slots ? Object.keys(data.active_carry_slots).length : 0;
+        $("kpi-carry-sub").textContent = "Slots: " + slotCount + " / 5";
+
+        const funding = Number(data.accrued_funding_usd || 0);
+        const fEl = $("kpi-funding");
+        fEl.textContent = fmtUsd(funding);
+        fEl.className = "kpi-val " + (funding >= 0 ? "pos" : "neg");
+        $("kpi-fees-sub").textContent = "Fees: " + fmtUsd(Number(data.cumulative_fees_usd || 0));
+
+        const maxDd = Number(data.max_drawdown_pct || 0);
+        const curDd = Number(data.drawdown_pct || 0);
+        const ddEl = $("kpi-maxdd");
+        ddEl.textContent = fmtPct(maxDd, 2);
+        ddEl.className = "kpi-val " + (maxDd < -0.09 ? "neg" : maxDd < -0.04 ? "warn" : "");
+        $("kpi-dd-sub").textContent = "Cur DD: " + fmtPct(curDd, 2);
+
+        if (data.latest_tieout) {
+          renderTieoutPill(data.latest_tieout);
+        }
+
+        const nxt = data.next_scheduled_utc || {};
+        $("ftr-next").textContent =
+          "Next UTC — 15m: " + fmtTime(nxt.next_15m_utc) +
+          " · Carry: " + fmtTime(nxt.next_carry_utc) +
+          " · Daily: " + fmtTime(nxt.next_daily_utc);
+        $("ftr-sync").textContent = "Last sync: " + fmtTime(data.ts || new Date().toISOString());
+      }
+
+      function renderTieoutPill(t) {
+        const pill = $("pill-tieout");
+        if (!t || typeof t !== "object") {
+          pill.textContent = "TIE-OUT: --";
+          pill.className = "pill";
+          return;
+        }
+        const ok = Boolean(t.passed);
+        pill.textContent = ok
+          ? "TIE-OUT: PASS ($" + Number(t.diff_usd || 0).toFixed(2) + ")"
+          : "TIE-OUT: BREAK (" + Number(t.break_count || 0) + ")";
+        pill.className = "pill " + (ok ? "emerald" : "crimson");
+      }
+
+      function renderSleeves(data) {
+        if (!data || typeof data !== "object") return;
+        const t = data.trend_sleeve || {};
+        $("s1-meta").textContent = "Mode: " + (t.trend_mode || "dual_momentum_top2") + " · Gross " + fmtPct(t.gross_exposure || 0, 1);
+
+        const matrix = Array.isArray(t.matrix) ? t.matrix : [];
+        if (matrix.length) {
+          $("s1-tbody").innerHTML = matrix.map((r) => `
+            <tr>
+              <td><strong>${esc(r.symbol)}</strong></td>
+              <td><span class="tag ${r.above_ema200 ? "tag-active" : "tag-gated"}">${r.above_ema200 ? "ABOVE" : "BELOW"}</span></td>
+              <td class="num">${isNum(r.score_60_120) ? fmtSignPct(r.score_60_120, 1) : "--"}</td>
+              <td class="num">${isNum(r.rank) ? r.rank : "--"}</td>
+              <td class="num">${fmtPct(r.hrp_weight || 0, 1)}</td>
+              <td class="num">${fmtPct(r.target_weight || 0, 1)}</td>
+              <td class="num">${fmtPct(r.held_weight || 0, 1)}</td>
+            </tr>
+          `).join("");
+        }
+
+        const c = data.carry_sleeve || {};
+        const active = Array.isArray(c.active_slots) ? c.active_slots : [];
+        const scanner = Array.isArray(c.scanner) ? c.scanner : [];
+        $("s2-meta").textContent = active.length + " active · " + scanner.length + " tracked";
+
+        if (active.length) {
+          $("s2-active-tbody").innerHTML = active.map((s) => `
+            <tr>
+              <td><strong>${esc(s.symbol)}</strong></td>
+              <td class="num">${fmtUsd(Number(s.notional_usd || 0))}</td>
+              <td class="num pos">${fmtPct(Number(s.avg_24h_apr || 0), 1)}</td>
+              <td class="num">${fmtPct(Number(s.avg_72h_apr || 0), 1)}</td>
+              <td class="num">${isNum(s.current_basis_bps) ? s.current_basis_bps.toFixed(1) : "--"}</td>
+              <td class="num ${Number(s.accrued_funding_usd || 0) >= 0 ? "pos" : "neg"}">${fmtUsd(Number(s.accrued_funding_usd || 0))}</td>
+            </tr>
+          `).join("");
+        } else {
+          $("s2-active-tbody").innerHTML = '<tr><td colspan="6" style="color:var(--text-2);text-align:center;">No open carry pairs</td></tr>';
+        }
+
+        if (scanner.length) {
+          $("s2-scanner-tbody").innerHTML = scanner.slice(0, 10).map((r) => `
+            <tr>
+              <td>${esc(r.symbol)}</td>
+              <td><span class="tag tag-${esc(r.status || "gated")}">${esc(r.status || "gated")}</span></td>
+              <td class="num ${Number(r.spot_apr || 0) >= 0.095 ? "pos" : ""}">${fmtPct(Number(r.spot_apr || 0), 1)}</td>
+              <td class="num">${fmtPct(Number(r.avg_24h_apr || 0), 1)} / ${fmtPct(Number(r.avg_72h_apr || 0), 1)}</td>
+              <td class="num">${isNum(r.basis_bps) ? r.basis_bps.toFixed(1) : "--"}</td>
+              <td class="num">${isNum(r.open_interest_usd) ? (r.open_interest_usd / 1e6).toFixed(1) : "--"}</td>
+            </tr>
+          `).join("");
+        }
+      }
+
+      function renderNavHistory(data) {
+        const points = (data && Array.isArray(data.points)) ? data.points : [];
+        $("chart-meta").textContent = points.length + " snapshot" + (points.length === 1 ? "" : "s") + " (" + (data && data.days ? data.days : 90) + "d window)";
+        const container = $("chart-container");
+
+        if (points.length === 0) {
+          container.innerHTML = '<div class="chart-fallback">Bootstrap day 1 — awaiting first 15m NAV snapshot.</div>';
+          return;
+        }
+        if (typeof window.Chart !== "function") {
+          const last = points[points.length - 1];
+          container.innerHTML = `<div class="chart-fallback">Chart.js unavailable offline · Latest NAV Norm: ${Number(last.nav_norm || 100).toFixed(2)} vs BTC Norm: ${Number(last.btc_norm || 100).toFixed(2)}</div>`;
+          return;
+        }
+        if (!$("equity-chart")) {
+          container.innerHTML = '<canvas id="equity-chart"></canvas>';
+        }
+        const ctx = $("equity-chart").getContext("2d");
+        const labels = points.map((p) => fmtTime(p.ts));
+        const navSeries = points.map((p) => Number(p.nav_norm || 100));
+        const btcSeries = points.map((p) => Number(p.btc_norm || 100));
+
+        if (state.chart) {
+          state.chart.data.labels = labels;
+          state.chart.data.datasets[0].data = navSeries;
+          state.chart.data.datasets[1].data = btcSeries;
+          state.chart.update("none");
+          return;
+        }
+        state.chart = new window.Chart(ctx, {
+          type: "line",
+          data: {
+            labels,
+            datasets: [
+              {
+                label: "Apex v10 NAV",
+                data: navSeries,
+                borderColor: "#10b981",
+                backgroundColor: "rgba(16,185,129,0.08)",
+                borderWidth: 2,
+                pointRadius: points.length <= 2 ? 3 : 0,
+                tension: 0.2,
+                fill: true,
+              },
+              {
+                label: "BTC HODL Bench",
+                data: btcSeries,
+                borderColor: "#60a5fa",
+                borderDash: [4, 4],
+                borderWidth: 1.5,
+                pointRadius: points.length <= 2 ? 3 : 0,
+                tension: 0.2,
+                fill: false,
+              },
+            ],
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            interaction: { mode: "index", intersect: false },
+            plugins: {
+              legend: { labels: { color: "#a7b1c2", font: { family: "monospace", size: 11 } } },
+            },
+            scales: {
+              x: { ticks: { color: "#6b7689", maxTicksLimit: 8, font: { family: "monospace", size: 10 } }, grid: { color: "#1c2330" } },
+              y: { ticks: { color: "#a7b1c2", font: { family: "monospace", size: 10 } }, grid: { color: "#1c2330" } },
+            },
+          },
+        });
+      }
+
+      function renderAudit(data) {
+        if (!data || typeof data !== "object") return;
+        const profName = data.selected_profile || "T5_Balanced_Vol35";
+        const profiles = data.champion_profiles_and_stability || {};
+        const prof = profiles[profName] || {};
+        const full = prof.full_5y || {};
+        const stress2x = prof.stress_2x || {};
+        const stabM = (profiles.T5_Stab_Minus20pct && profiles.T5_Stab_Minus20pct.full_5y) || {};
+        const stabP = (profiles.T5_Stab_Plus20pct && profiles.T5_Stab_Plus20pct.full_5y) || {};
+        const markov = (prof.markov_5k && prof.markov_5k.markov_5k_base) || {};
+
+        $("audit-meta").textContent = (data.selected_champion || "T5") + " · " + profName;
+        $("aud-cagr").textContent = isNum(full.cagr) ? fmtPctRaw(full.cagr, 2) : "--";
+        $("aud-sharpe").textContent = (isNum(full.sharpe) ? full.sharpe.toFixed(2) : "--") + " / " + (isNum(full.dsr) ? full.dsr.toFixed(2) : "--");
+        $("aud-dd").textContent = (isNum(full.max_dd) ? fmtPctRaw(full.max_dd, 1) : "--") + " / " + (isNum(stress2x.cagr) ? fmtPctRaw(stress2x.cagr, 1) : "--");
+        $("aud-stab").textContent = (isNum(stabM.sharpe) ? stabM.sharpe.toFixed(2) : "--") + " – " + (isNum(stabP.sharpe) ? stabP.sharpe.toFixed(2) : "--");
+
+        $("mc-p5").textContent = isNum(markov.p5) ? fmtPctRaw(markov.p5, 1) : "--";
+        $("mc-p50").textContent = isNum(markov.p50) ? fmtPctRaw(markov.p50, 1) : "--";
+        $("mc-p95").textContent = isNum(markov.p95) ? fmtPctRaw(markov.p95, 1) : "--";
+        $("mc-dd95").textContent = (isNum(markov.dd95) ? fmtPctRaw(markov.dd95, 1) : "--") + " / " + (isNum(markov.prob_pos) ? fmtPctRaw(markov.prob_pos, 1) : "--");
+
+        const bs = (data.adversarial_black_swan_stress && data.adversarial_black_swan_stress.champion_T5) || {};
+        const a = bs.A_ftx_luna_45pct_48h_flash_crash || {};
+        const b = bs.B_24m_double_bear_2022_plus_2026 || {};
+        const c = bs.C_neg_funding_cascade_minus30pct_apr || {};
+        const d = bs.D_5x_spread_liquidity_shock_120bps_rt || {};
+
+        const badges = [
+          {
+            title: "A · FTX/LUNA -45% 48h Crash",
+            badge: isNum(a.portfolio_hit_with_15m_sentinel_cb_pct) ? fmtPctRaw(a.portfolio_hit_with_15m_sentinel_cb_pct, 2) : "--",
+            cls: "tag-active",
+            detail: "No CB: " + fmtPctRaw(a.portfolio_hit_without_sentinel_cb_pct, 2) + " · BTC: " + fmtPctRaw(a.btc_hit_pct, 1),
+          },
+          {
+            title: "B · 24m Double Bear (22+26)",
+            badge: isNum(b.champion_24m_total_return_pct) ? fmtPctRaw(b.champion_24m_total_return_pct, 2) : "--",
+            cls: "tag-active",
+            detail: "MaxDD: " + fmtPctRaw(b.champion_24m_max_dd_pct, 2) + " · BTC: " + fmtPctRaw(b.btc_24m_total_return_pct, 1),
+          },
+          {
+            title: "C · -30% APR Funding Cascade",
+            badge: isNum(c.loss_with_emergency_cut_pct) ? fmtPctRaw(c.loss_with_emergency_cut_pct, 3) : "--",
+            cls: "tag-active",
+            detail: "No cut: " + fmtPctRaw(c.loss_without_emergency_cut_pct, 3) + " · Auto-exit active",
+          },
+          {
+            title: "D · 5× Spread Shock (120bps)",
+            badge: isNum(d["5y_sharpe"]) ? "SR " + d["5y_sharpe"].toFixed(2) : "--",
+            cls: "tag-eligible",
+            detail: "CAGR: " + fmtPctRaw(d["5y_cagr_pct"], 2) + " · DD: " + fmtPctRaw(d["5y_max_dd_pct"], 2),
+          },
+        ];
+
+        $("stress-grid").innerHTML = badges.map((x) => `
+          <div class="stress-badge">
+            <div class="stress-head"><span>${esc(x.title)}</span><span class="tag ${x.cls}">${esc(x.badge)}</span></div>
+            <div class="stress-detail">${esc(x.detail)}</div>
+          </div>
+        `).join("");
+      }
+
+      function renderGate(data) {
+        if (!data || typeof data !== "object") return;
+        const pDays = Number(data.paper_days || 0).toFixed(1);
+        const minDays = Number(data.min_paper_days || 30);
+        $("gate-meta").textContent = pDays + " / " + minDays + " days · " + (data.ready_for_live ? "READY" : "PAPER LOCKED");
+
+        const checks = data.checks && typeof data.checks === "object" ? Object.entries(data.checks) : [];
+        if (!checks.length) {
+          $("gate-list").innerHTML = '<li class="check-item"><span>No gate checks reported</span><span class="check-wait">--</span></li>';
+          return;
+        }
+        $("gate-list").innerHTML = checks.map(([k, ok]) => `
+          <li class="check-item">
+            <span>${esc(k.replace(/_/g, " "))}</span>
+            <span class="${ok ? "check-ok" : "check-wait"}">${ok ? "PASS" : "PENDING"}</span>
+          </li>
+        `).join("");
+      }
+
+      function renderTrades(data) {
+        const fills = (data && Array.isArray(data.fills)) ? data.fills : [];
+        const funding = (data && Array.isArray(data.funding_events)) ? data.funding_events : [];
+        $("feed-summary").textContent = fills.length + " fills · " + funding.length + " funding";
+
+        const combined = [
+          ...fills.map((f) => ({
+            ts: f.ts || "",
+            type: (f.side || "FILL").toUpperCase() + " " + (f.leg || ""),
+            cls: String(f.side || "").toUpperCase() === "BUY" ? "tag-buy" : "tag-sell",
+            symbol: f.symbol || "--",
+            col1: fmtUsd(Number(f.notional_usd || 0)),
+            col2: "fee " + fmtUsd(Number(f.fee_usd || 0)),
+          })),
+          ...funding.map((ev) => ({
+            ts: ev.ts || ev.epoch_ts || "",
+            type: "FUNDING",
+            cls: "tag-fund",
+            symbol: ev.symbol || "--",
+            col1: fmtUsd(Number(ev.funding_usd ?? ev.accrued_usd ?? 0)),
+            col2: isNum(ev.rate_8h) ? (ev.rate_8h * 100).toFixed(4) + "%" : "--",
+          })),
+        ].sort((a, b) => String(b.ts).localeCompare(String(a.ts))).slice(0, 30);
+
+        if (!combined.length) {
+          $("trades-tbody").innerHTML = '<tr><td colspan="5" style="color:var(--text-2);text-align:center;">No fills or funding events yet</td></tr>';
+          return;
+        }
+        $("trades-tbody").innerHTML = combined.map((row) => `
+          <tr>
+            <td>${esc(fmtTime(row.ts))}</td>
+            <td><span class="tag ${row.cls}">${esc(row.type)}</span></td>
+            <td>${esc(row.symbol)}</td>
+            <td class="num">${esc(row.col1)}</td>
+            <td class="num">${esc(row.col2)}</td>
+          </tr>
+        `).join("");
+      }
+
+      async function refreshAll() {
+        const jobs = [
+          fetchJson("/api/apex/state").then(renderState).catch(() => {}),
+          fetchJson("/api/apex/sleeves").then(renderSleeves).catch(() => {}),
+          fetchJson("/api/apex/nav-history?days=90").then(renderNavHistory).catch(() => {}),
+          fetchJson("/api/apex/nav-tieout").then(renderTieoutPill).catch(() => {}),
+          fetchJson("/api/apex/audit").then(renderAudit).catch(() => {}),
+          fetchJson("/api/apex/promotion-gate").then(renderGate).catch(() => {}),
+          fetchJson("/api/apex/trades?limit=50").then(renderTrades).catch(() => {}),
+        ];
+        await Promise.allSettled(jobs);
+      }
+
+      function connectWs() {
+        const proto = location.protocol === "https:" ? "wss://" : "ws://";
+        const url = proto + location.host + "/ws";
+        try {
+          const ws = new WebSocket(url);
+          state.ws = ws;
+          ws.onopen = () => {
+            state.wsRetryMs = 1000;
+            $("ws-dot").classList.remove("offline");
+          };
+          ws.onmessage = (evt) => {
+            try {
+              const msg = JSON.parse(evt.data);
+              if (msg && msg.type === "state_update" && msg.data) {
+                renderState(msg.data);
+              } else if (msg && msg.type === "halt_update" && msg.data) {
+                state.halted = Boolean(msg.data.halted);
+                refreshAll();
+              }
+            } catch (_) {}
+          };
+          ws.onclose = () => {
+            $("ws-dot").classList.add("offline");
+            const delay = state.wsRetryMs;
+            state.wsRetryMs = Math.min(30000, state.wsRetryMs * 1.8);
+            setTimeout(connectWs, delay);
+          };
+          ws.onerror = () => {
+            try { ws.close(); } catch (_) {}
+          };
+        } catch (_) {
+          $("ws-dot").classList.add("offline");
+        }
+      }
+
+      $("btn-dry-run").addEventListener("click", async () => {
+        const box = $("dry-run-box");
+        box.textContent = "Computing dry-run rebalance plan…";
+        try {
+          const res = await fetchJson("/api/apex/rebalance/dry-run", { method: "POST" });
+          const intents = (res.plan && Array.isArray(res.plan.intents)) ? res.plan.intents : [];
+          if (!intents.length) {
+            box.textContent = "No rebalance trades required (within hysteresis band).";
+          } else {
+            box.textContent = intents.map((i) => `${i.side} ${i.symbol} $${Number(i.notional_usd || 0).toFixed(2)} (${i.reason || "rebalance"})`).join(" | ");
+          }
+        } catch (err) {
+          box.textContent = "Dry-run failed: " + err.message;
+        }
+      });
+
+      $("btn-halt").addEventListener("click", async () => {
+        const nextHalted = !state.halted;
+        const headers = { "Content-Type": "application/json" };
+        try {
+          const res = await fetchJson("/api/apex/emergency-halt", {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ halted: nextHalted }),
+          });
+          state.halted = Boolean(res.halted);
+          refreshAll();
+        } catch (err) {
+          if (err.status === 401) {
+            const token = window.prompt("Enter X-Apex-Admin-Token:");
+            if (!token) return;
+            headers["X-Apex-Admin-Token"] = token;
+            try {
+              const res = await fetchJson("/api/apex/emergency-halt", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({ halted: nextHalted }),
+              });
+              state.halted = Boolean(res.halted);
+              refreshAll();
+            } catch (err2) {
+              window.alert("Emergency halt failed: " + err2.message);
+            }
+          } else {
+            window.alert("Emergency halt failed: " + err.message);
+          }
+        }
+      });
+
+      refreshAll();
+      connectWs();
+      setInterval(refreshAll, 30000);
+    })();
+  </script>
+</body>
+</html>

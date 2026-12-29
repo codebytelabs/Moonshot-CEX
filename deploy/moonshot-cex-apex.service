@@ -1,0 +1,26 @@
+[Unit]
+Description=Moonshot-CEX v10 (Apex Crypto) Paper Trading Engine & API (:8003)
+After=network-online.target docker.service
+Wants=network-online.target docker.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/moonshot-cex
+Environment=PYTHONPATH=/opt/moonshot-cex
+Environment=PYTHONUNBUFFERED=1
+Environment=APEX_EXECUTION_MODE=paper
+Environment=APEX_LIVE_ARMED=false
+EnvironmentFile=-/opt/moonshot-cex/.env
+ExecStart=/opt/moonshot-cex/.venv/bin/python -m uvicorn backend.apex_server:app --host 127.0.0.1 --port 8003 --workers 1
+Restart=always
+RestartSec=5
+MemoryMax=512M
+MemoryHigh=384M
+CPUQuota=75%
+NoNewPrivileges=true
+PrivateTmp=true
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
